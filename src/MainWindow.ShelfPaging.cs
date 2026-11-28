@@ -63,7 +63,7 @@ public sealed partial class MainWindow
     }
     Task<Bitmap?> LoadShelfCover(VirtualMediaShelf shelf, VirtualShelfItem item, Media media, CancellationToken cancel)
     {
-        var source = new CoverSource(media.Id, media.Path, media.Folder, media.Kind, Path.Combine(store.DirectoryPath, "cache"), media.CoverPath);
+        var source = MakeCoverSource(media);
         string cue = media.Cue; bool missing = media.CueTrackMissing;
         return Task.Run(async () =>
         {

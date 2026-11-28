@@ -11,8 +11,8 @@ public sealed partial class MainWindow
     Label railHeading = null!, railEmpty = null!;
     UiButton railQueueClose = null!, railQueueOpen = null!;
     List<Media>? albumPreview;
-    string railQueueKey = "";
     int railWindowStart = -1;
+    int railPlaybackIndex = -1;
     bool queueDrawerOpen;
     UiMotion? queueMotion, headingMotion;
     bool queueAnimating;
@@ -38,7 +38,6 @@ public sealed partial class MainWindow
     {
         using var measurement = UiPerformance.Measure("queue_toggle_prepare");
         queueDrawerOpen = !queueDrawerOpen;
-        railQueueDirty = true;
         // Prepare the bounded preview before starting the animation clock.
         UpdateNowRail();
         queueMotion ??= new UiMotion(this, "queue_motion");
@@ -110,30 +109,33 @@ public sealed partial class MainWindow
         var session = player.Session;
         const int previewSize = 80;
         int start = Math.Clamp(session.Index - 20, 0, Math.Max(0, session.Queue.Count - previewSize));
-        bool dirty = railQueueDirty || start != railWindowStart;
-        string queueKey = dirty ? start + ":" + string.Join('|', session.Queue.Skip(start).Take(previewSize)) : railQueueKey;
-        railQueueDirty = false;
-        if (dirty || queueKey != railQueueKey)
+        bool selectionChanged = railPlaybackIndex != session.Index;
+        if (railQueueDirty || start != railWindowStart)
         {
-            railQueue.BeginUpdate();
-            try
+            var entries = new List<MediaRow>();
+            for (int index = start; index < Math.Min(session.Queue.Count, start + previewSize); index++)
+                if (store.FindById(session.Queue[index]) is { } item)
+                    entries.Add(new MediaRow(item, (item.Artist.Length > 0 ? item.Artist + " · " : "") + DurationText(item.Duration), index + 1));
+            if (!railQueue.Items.Cast<MediaRow>().SequenceEqual(entries))
             {
-                railQueue.Items.Clear(); railQueueIndices.Clear();
-                for (int index = start; index < Math.Min(session.Queue.Count, start + previewSize); index++)
-                    if (store.FindById(session.Queue[index]) is { } item)
-                    {
-                        railQueueIndices.Add(index);
-                        railQueue.Items.Add(new MediaRow(item, (item.Artist.Length > 0 ? item.Artist + " · " : "") + DurationText(item.Duration), index + 1));
-                    }
-                railQueueKey = queueKey; railWindowStart = start;
+                railQueue.BeginUpdate();
+                try
+                {
+                    railQueue.Items.Clear();
+                    railQueue.Items.AddRange(entries.ToArray());
+                    railQueueIndices.Clear();
+                    railQueueIndices.AddRange(entries.Select(entry => entry.Ordinal - 1));
+                    selectionChanged = true;
+                }
+                finally { railQueue.EndUpdate(); }
             }
-            catch { railQueueDirty = true; throw; }
-            finally { railQueue.EndUpdate(); }
+            railQueueDirty = false;
+            railWindowStart = start;
         }
         railHeading.Text = "播放队列" + (session.Queue.Count > 0 ? "  ·  " + session.Queue.Count : "");
         railEmpty.Visible = railQueue.Items.Count == 0;
-        int selected = railQueueIndices.IndexOf(session.Index);
-        if (railQueue.SelectedIndex != selected) railQueue.SelectedIndex = selected;
+        if (selectionChanged) railQueue.SelectedIndex = railQueueIndices.IndexOf(session.Index);
+        railPlaybackIndex = session.Index;
     }
     static string AlbumName(Media media) => string.IsNullOrWhiteSpace(media.Album) ? Path.GetFileName(media.Folder.TrimEnd(Path.DirectorySeparatorChar)) : media.Album;
     sealed record ShelfAlbum(string Key, List<Media> Items);
@@ -163,6 +165,8 @@ public sealed partial class MainWindow
         {
             var menu = new ContextMenuStrip { BackColor = UiTheme.Surface, ForeColor = UiTheme.Ink };
             menu.Items.Add("查看曲目", null, (_, _) => Open(item)); menu.Items.Add("播放专辑", null, (_, _) => PlayAlbum(item));
+            if (ArtworkQuery.From(((ShelfAlbum)item.Tag!).Items[0]) is { } query && artwork.Credit(query) is { } credit)
+                menu.Items.Add("在线封面来源", null, (_, _) => ShowArtworkCredit(credit));
             UiMenus.DisposeAfterClose(menu, this); menu.Show(shelf, point);
         };
         SetShelfFooter(shelf, ShelfPager(shelf, allGroups.Count, musicShelfPage, value => { musicShelfPage = value; Render(); }));

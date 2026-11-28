@@ -33,6 +33,8 @@ internal static class SearchTest
         Check(Find("yinyeshipin").Count == 0 && Find("yinyueshipin").SetEquals(["video"]), "custom video category searchable without accepting misspelling");
         Check(Find("chongqing").SetEquals(["other"]) && Find("wangfei").SetEquals(["other"]), "phrase polyphone and album artist indexed");
         Check(Find("ＢＥＹＯＮＣＥ").SetEquals(["other"]) && Find("chungking.mkv").SetEquals(["other"]), "Latin accents/full-width query and literal filename search");
+        var symbolDocuments = new[] { new SearchDocument("exact", "C++ 入门"), new SearchDocument("other", "歌曲\nE:\\Codex\\歌曲.flac") };
+        Check(index.FindAsync(symbolDocuments, "C++", default).GetAwaiter().GetResult().SetEquals(["exact"]), "meaningful punctuation does not broaden literal search to a single letter");
         music.Title = "晴天"; music.Path = @"E:\迁移\晴天.flac";
         Check(Find("qingtian").SetEquals(["music"]) && !Find("yequ").Contains("music"), "metadata/path edits replace cached aliases without stale title hits");
         using (var cancel = new CancellationTokenSource())

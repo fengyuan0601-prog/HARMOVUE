@@ -16,13 +16,13 @@ public sealed partial class Store
         lock (gate) return items.Where(media => media.InLibrary).ToList();
     }
 
-    internal bool RefreshVideoFiles(CancellationToken cancel)
+    internal bool RefreshVideoFiles(CancellationToken cancel, IReadOnlySet<string>? changedPaths = null)
     {
         (Media Media, string Path, bool WasMissing)[] videos;
         lock (gate)
         {
             cancel.ThrowIfCancellationRequested();
-            videos = items.Where(media => media.Kind == "video")
+            videos = items.Where(media => media.Kind == "video" && (changedPaths == null || changedPaths.Contains(media.Path)))
                 .Select(media => (media, media.Path, media.VideoFileMissing)).ToArray();
         }
 
@@ -34,25 +34,29 @@ public sealed partial class Store
             if (CheckVideoFile(video.Path, folderChecked) is bool missing && missing != video.WasMissing)
                 changes.Add(video);
         }
-        if (changes.Count == 0) return false;
-
-        lock (gate)
+        bool updated = false;
+        foreach (var batch in changes.Chunk(96))
         {
-            cancel.ThrowIfCancellationRequested();
-            var current = changes.Where(v => ContainsRecord(v.Media) && v.Media.Kind == "video"
-                && v.Media.Path == v.Path && v.Media.VideoFileMissing == v.WasMissing).ToArray();
-            foreach (var change in current) change.Media.VideoFileMissing = !change.WasMissing;
-            try
+            lock (gate)
             {
-                if (current.Length != 0) SaveCore(current.Select(v => v.Media), includeState: false);
+                cancel.ThrowIfCancellationRequested();
+                var current = batch.Where(v => ContainsRecord(v.Media) && v.Media.Kind == "video"
+                    && v.Media.Path == v.Path && v.Media.VideoFileMissing == v.WasMissing).ToArray();
+                if (current.Length == 0) continue;
+                foreach (var change in current) change.Media.VideoFileMissing = !change.WasMissing;
+                try { SaveCore(current.Select(v => v.Media), includeState: false); }
+                catch
+                {
+                    foreach (var change in current) change.Media.VideoFileMissing = change.WasMissing;
+                    throw;
+                }
+                updated = true;
             }
-            catch
-            {
-                foreach (var change in current) change.Media.VideoFileMissing = change.WasMissing;
-                throw;
-            }
-            return current.Length != 0;
+            // Allow a view refresh or playback checkpoint to acquire the store
+            // between small transactions when a whole folder disappears.
+            Thread.Yield();
         }
+        return updated;
     }
 
     // File.Exists conflates deletion, a disconnected drive and denied access.

@@ -104,6 +104,10 @@ public sealed class Media
     public bool VideoFileMissing { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public SavedLyrics? DownloadedLyrics { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int LyricsDelayMilliseconds { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public uint Year { get; set; }
     [JsonIgnore] public bool InLibrary => Kind != "video" || !VideoFileMissing;
     // Derived values are evaluated when needed, never while persisting a record.
     // In particular, saving playback progress must not probe every media drive.
@@ -121,7 +125,7 @@ public sealed class Media
     internal void ApplyScanFields(Media source)
     {
         Title = source.Title; Artist = source.Artist; Album = source.Album;
-        AlbumArtist = source.AlbumArtist; Disc = source.Disc; Track = source.Track;
+        AlbumArtist = source.AlbumArtist; Disc = source.Disc; Track = source.Track; Year = source.Year;
         Duration = source.Duration; Start = source.Start; End = source.End;
         Codec = source.Codec; FormatNote = source.FormatNote; Kind = source.Kind;
         Rate = source.Rate; Bits = source.Bits; Channels = source.Channels;
@@ -174,6 +178,7 @@ public sealed class AppState
     public bool PeriodicScan {get;set;}=true;
     public bool CloseToTray {get;set;}
     public bool WatchFolders {get;set;}=true;
+    public bool OnlineArtwork { get; set; } = true;
     public bool OverrideAss
     {
         get; set;
@@ -196,8 +201,18 @@ public sealed partial class Store : IDisposable
     }
     public readonly string DirectoryPath; readonly SqliteConnection db; readonly object gate = new(); readonly Dictionary<string, string> persisted = [];
     string? persistedState;
-    int revision;
+    int revision, searchRevision;
     public int Revision => Volatile.Read(ref revision);
+    internal int SearchRevision => Volatile.Read(ref searchRevision);
+    readonly Dictionary<string, BrowseFields> persistedBrowseFields = new(StringComparer.Ordinal);
+    readonly record struct SearchFields(string Title, string Artist, string AlbumArtist, string Album, string Category, string Path, bool Visible);
+    readonly record struct BrowseFields(SearchFields Search, string Kind, string Cue, uint Disc, uint Track, uint Year, double Duration, string Cover, string Watch,
+        bool Favorite, bool CueMissing, string Format, DateTime Modified, DateTime Added, DateTime? LastPlayed)
+    {
+        public static BrowseFields From(Media m) => new(new(m.Title, m.Artist, m.AlbumArtist, m.Album, m.Category, m.Path, m.InLibrary),
+            m.Kind, m.Cue, m.Disc, m.Track, m.Year, m.Duration, m.CoverPath, m.Watch, m.Favorite, m.CueTrackMissing, m.FormatNote,
+            m.ModifiedUtc, m.Added, m.LastPlayed);
+    }
     private List<Media> items = []; public List<Media> Media
     {
         get
@@ -265,6 +280,7 @@ public sealed partial class Store : IDisposable
         State = new();
         items = [];
         persisted.Clear();
+        persistedBrowseFields.Clear();
         persistedState = null;
         using (var c = db.CreateCommand())
         {
@@ -276,6 +292,7 @@ public sealed partial class Store : IDisposable
                 var m = JsonSerializer.Deserialize<Media>(json) ?? throw new InvalidDataException("媒体库记录为空，请恢复有效备份。");
                 items.Add(m);
                 persisted[m.Id] = json;
+                persistedBrowseFields[m.Id] = BrowseFields.From(m);
             }
         }
         using (var c = db.CreateCommand())
@@ -289,6 +306,7 @@ public sealed partial class Store : IDisposable
         }
         RebuildIndexes();
         Interlocked.Increment(ref revision);
+        Interlocked.Increment(ref searchRevision);
     }
     public void Save()
     {
@@ -336,20 +354,28 @@ public sealed partial class Store : IDisposable
             SaveCore(changed.Where(ContainsRecord));
         }
     }
-    void SaveCore(IEnumerable<Media> records, bool includeState = true)
+    void SaveCore(IEnumerable<Media> records, bool includeState = true, string? removedId = null)
     {
         EnsureIndexes();
-        var changed = new Dictionary<string, (string Key, string Json)>();
+        var changed = new Dictionary<string, (string Key, string Json, BrowseFields View)>();
         foreach (var m in records)
         {
             string json = JsonSerializer.Serialize(m);
             if (!persisted.TryGetValue(m.Id, out var old) || old != json)
-                changed[m.Id] = (m.Key, json);
+                changed[m.Id] = (m.Key, json, BrowseFields.From(m));
         }
         string? state = includeState ? JsonSerializer.Serialize(State) : null;
         bool stateChanged = includeState && state != persistedState;
-        if (changed.Count == 0 && !stateChanged) return;
+        if (changed.Count == 0 && !stateChanged && removedId == null) return;
         using var tx = db.BeginTransaction();
+        if (removedId != null)
+        {
+            using var remove = db.CreateCommand();
+            remove.Transaction = tx;
+            remove.CommandText = "DELETE FROM media WHERE id=$id";
+            remove.Parameters.AddWithValue("$id", removedId);
+            remove.ExecuteNonQuery();
+        }
         using (var c = db.CreateCommand())
         {
             c.Transaction = tx;
@@ -371,11 +397,21 @@ public sealed partial class Store : IDisposable
         }
         tx.Commit();
         // Advance snapshots only after the complete transaction is durable.
-        foreach (var entry in changed) persisted[entry.Key] = entry.Value.Json;
+        bool browseChanged = removedId != null, searchChanged = removedId != null;
+        if (removedId != null) { persisted.Remove(removedId); persistedBrowseFields.Remove(removedId); }
+        foreach (var entry in changed)
+        {
+            persisted[entry.Key] = entry.Value.Json;
+            bool known = persistedBrowseFields.TryGetValue(entry.Key, out var oldView);
+            browseChanged |= !known || oldView != entry.Value.View;
+            searchChanged |= !known || oldView.Search != entry.Value.View.Search;
+            persistedBrowseFields[entry.Key] = entry.Value.View;
+        }
         if (stateChanged) persistedState = state;
         foreach (string id in changed.Keys)
             if (byId.TryGetValue(id, out int row)) UpdateIndex(row);
-        if (changed.Count > 0) Interlocked.Increment(ref revision);
+        if (browseChanged) Interlocked.Increment(ref revision);
+        if (searchChanged) Interlocked.Increment(ref searchRevision);
     }
     public void Upsert(IEnumerable<Media> entries) => UpsertCore(entries, null);
 
@@ -559,7 +595,9 @@ public sealed partial class Store : IDisposable
 }
 public static class Scanner
 {
-    public static readonly HashSet<string> Extensions = new(".mp3 .aac .m4a .flac .alac .ape .tta .wv .wav .aiff .aif .ogg .opus .wma .mp4 .mkv .mov .avi .webm .flv .wmv .asf .mpg .mpeg .ts .m2ts .rm .rmvb .m4v".Split(' '), StringComparer.OrdinalIgnoreCase);
+    static readonly HashSet<string> videoExtensions = new(".mp4 .mkv .mov .avi .webm .flv .wmv .asf .mpg .mpeg .ts .m2ts .rm .rmvb .m4v".Split(' '), StringComparer.OrdinalIgnoreCase);
+    public static readonly HashSet<string> Extensions = new(".mp3 .aac .m4a .flac .alac .ape .tta .wv .wav .aiff .aif .ogg .opus .wma".Split(' ').Concat(videoExtensions), StringComparer.OrdinalIgnoreCase);
+    internal static bool IsVideoPath(string path) => videoExtensions.Contains(System.IO.Path.GetExtension(path));
     public static Media Read(string path)
     {
         var m = new Media { Path = System.IO.Path.GetFullPath(path), Title = System.IO.Path.GetFileNameWithoutExtension(path), Size = new FileInfo(path).Length, ModifiedUtc = File.GetLastWriteTimeUtc(path) };
@@ -574,6 +612,7 @@ public static class Scanner
             m.AlbumArtist = string.Join(" / ", t.AlbumArtists);
             m.Disc = t.Disc;
             m.Track = t.Track;
+            m.Year = t.Year;
             m.Duration = p.Duration.TotalSeconds;
             m.Rate = p.AudioSampleRate;
             m.Channels = p.AudioChannels;
@@ -583,7 +622,7 @@ public static class Scanner
             m.Codec = p.Description;
             m.Kind = p.VideoWidth > 0 ? "video" : "music";
         }
-        catch { m.Kind = ".mp4 .mkv .mov .avi .webm .flv .wmv .asf .mpg .mpeg .ts .m2ts .rm .rmvb .m4v".Split(' ').Contains(System.IO.Path.GetExtension(path).ToLowerInvariant()) ? "video" : "music"; }
+        catch { m.Kind = IsVideoPath(path) ? "video" : "music"; }
         m.FormatNote = WavPackInfo.Describe(path);
         return m;
     }

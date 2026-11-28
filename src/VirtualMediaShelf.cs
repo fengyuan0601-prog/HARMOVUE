@@ -21,6 +21,7 @@ internal sealed class VirtualMediaShelf : GlassCanvas
     readonly LinkedList<int> cacheOrder = [];
     readonly Dictionary<int, LinkedListNode<int>> cacheNodes = [];
     readonly HashSet<int> requested = [];
+    readonly HashSet<int> reload = [];
     readonly Dictionary<string, (string Text, Color? Color)> details = new(StringComparer.Ordinal);
     readonly object resultGate = new();
     readonly HashSet<Bitmap> postedImages = [];
@@ -75,7 +76,7 @@ internal sealed class VirtualMediaShelf : GlassCanvas
         ArgumentNullException.ThrowIfNull(value);
         RestartCoverRequests();
         foreach (var image in covers.Values) image?.Dispose();
-        covers.Clear(); cacheOrder.Clear(); cacheNodes.Clear(); requested.Clear(); details.Clear();
+        covers.Clear(); cacheOrder.Clear(); cacheNodes.Clear(); requested.Clear(); reload.Clear(); details.Clear();
         activeWorkers = 0; items = value.ToArray(); selected = -1; hot = -1;
         AutoScrollPosition = Point.Empty;
         ArrangeShelf();
@@ -87,6 +88,14 @@ internal sealed class VirtualMediaShelf : GlassCanvas
         if (disposed) return;
         details[id] = (text, color);
         foreach (int index in VisibleIndices()) if (items[index].Id == id) Invalidate(GetItemBounds(index));
+    }
+
+    internal void RefreshCovers(Predicate<VirtualShelfItem> predicate)
+    {
+        if (disposed) return;
+        for (int index = 0; index < items.Count; index++)
+            if (predicate(items[index]) && (covers.ContainsKey(index) || requested.Contains(index))) reload.Add(index);
+        PumpCovers();
     }
 
     int P(float value) => Math.Max(1, (int)Math.Round(value * uiScale));
@@ -166,6 +175,7 @@ internal sealed class VirtualMediaShelf : GlassCanvas
             postedImages.Clear();
         }
         lifetime.Cancel(); lifetime.Dispose(); lifetime = new();
+        foreach (int index in requested) if (covers.ContainsKey(index)) reload.Add(index);
         requested.Clear(); activeWorkers = 0;
     }
 
@@ -323,7 +333,8 @@ internal sealed class VirtualMediaShelf : GlassCanvas
         if (disposed || !Visible || !IsHandleCreated || loader == null || activeWorkers >= 2) return;
         foreach (int index in VisibleIndices())
         {
-            if (covers.ContainsKey(index) || requested.Contains(index)) continue;
+            if (requested.Contains(index) || covers.ContainsKey(index) && !reload.Contains(index)) continue;
+            reload.Remove(index);
             requested.Add(index); activeWorkers++;
             int revision = generation; var item = items[index]; var token = lifetime.Token;
             _ = Task.Run(async () =>
@@ -347,6 +358,9 @@ internal sealed class VirtualMediaShelf : GlassCanvas
                         lock (resultGate) if (result != null && !postedImages.Remove(result)) return;
                         if (disposed || generation != revision) { result?.Dispose(); return; }
                         requested.Remove(index); activeWorkers--;
+                        if (reload.Contains(index)) { result?.Dispose(); PumpCovers(); return; }
+                        if (covers.Remove(index, out var earlier)) earlier?.Dispose();
+                        if (cacheNodes.Remove(index, out var oldNode)) cacheOrder.Remove(oldNode);
                         covers[index] = result; cacheNodes[index] = cacheOrder.AddLast(index);
                         while (covers.Count > CacheLimit && cacheOrder.First is { } oldest)
                         {

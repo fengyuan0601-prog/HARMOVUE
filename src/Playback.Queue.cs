@@ -24,12 +24,13 @@ public sealed partial class Playback
     int fillCursor;
     bool endTimerHeld;
     int? stagedEndedIndex;
+    int? relinkedCurrentIndex;
 
     void ResetNativeQueue(IEnumerable<Media> queue)
     {
         nativeQueue.Clear(); nativeQueue.AddRange(queue.Select(QueueSource.From));
         nativeOrder.Clear(); logicalEntries.Clear(); nativeOccurrences.Clear();
-        nativeAliases.Clear(); stagedEndedIndex = null;
+        nativeAliases.Clear(); stagedEndedIndex = null; relinkedCurrentIndex = null;
         currentSource = null; currentEntry = null; currentPosition = 0; fillCursor = 0;
     }
 
@@ -51,6 +52,13 @@ public sealed partial class Playback
 
     void SetCurrentOccurrence(int logical)
     {
+        if (relinkedCurrentIndex is int stale && stale != logical && logicalEntries.TryGetValue(stale, out long staleId)
+            && (!TryNativeEntry(out long liveId) || staleId != liveId))
+        {
+            int oldIndex = nativeOrder.BinarySearch(stale);
+            if (oldIndex >= 0) RemoveNativeAt(oldIndex);
+            relinkedCurrentIndex = null;
+        }
         var nextSource = logical >= 0 && logical < nativeQueue.Count ? nativeQueue[logical] : null;
         if (!ReferenceEquals(currentSource, nextSource)) currentPosition = 0;
         currentSource = nextSource;
@@ -99,14 +107,48 @@ public sealed partial class Playback
         // Only the contiguous forward block may follow this selection. A far
         // block retained from an old jump would otherwise skip an unstaged gap
         // before the UI timer gets a chance to observe END_FILE.
-        for (int i = nativeOrder.Count - 1; i > end; i--)
+        for (int i = nativeOrder.Count - 1; i > end; i--) RemoveNativeAt(i);
+    }
+
+    void RemoveNativeAt(int index)
+    {
+        int removed = nativeOrder[index]; long id = logicalEntries[removed];
+        Engine.Command("playlist-remove", index.ToString(CultureInfo.InvariantCulture));
+        nativeOrder.RemoveAt(index); logicalEntries.Remove(removed); nativeOccurrences.Remove(id);
+        if (nativeAliases.Remove(id, out string? alias)) cueGuard?.Remove(alias);
+        fillCursor = Math.Min(fillCursor, removed);
+    }
+
+    internal void ApplyVideoRelinks(IReadOnlyList<VideoRelink> changes)
+    {
+        if (engine == null || store.State.Active != "video" || nativeQueue.Count == 0 || changes.Count == 0) return;
+        var replacements = new Dictionary<string, QueueSource>(StringComparer.Ordinal);
+        foreach (var change in changes)
         {
-            int removed = nativeOrder[i]; long id = logicalEntries[removed];
-            Engine.Command("playlist-remove", i.ToString(CultureInfo.InvariantCulture));
-            nativeOrder.RemoveAt(i); logicalEntries.Remove(removed); nativeOccurrences.Remove(id);
-            if (nativeAliases.Remove(id, out string? alias)) cueGuard?.Remove(alias);
-            fillCursor = Math.Min(fillCursor, removed);
+            var replacement = QueueSource.From(change.Media);
+            replacements[change.Media.Id] = replacement;
+            if (change.RemovedId != null) replacements[change.RemovedId] = replacement;
         }
+        TryNativeEntry(out long playing);
+        for (int logical = nativeQueue.Count - 1; logical >= 0; logical--)
+        {
+            var existing = nativeQueue[logical];
+            if (!replacements.TryGetValue(existing.Media.Id, out var replacement)) continue;
+            nativeQueue[logical] = replacement;
+            if (!logicalEntries.TryGetValue(logical, out long id)) continue;
+            if (id == playing || id == currentEntry)
+            {
+                if (id == currentEntry)
+                {
+                    currentSource = replacement;
+                    Current = replacement.Media;
+                }
+                if (existing.Path != replacement.Path) relinkedCurrentIndex = logical;
+                continue;
+            }
+            if (existing.Path != replacement.Path) RemoveNativeAt(nativeOrder.BinarySearch(logical));
+        }
+        Changed?.Invoke();
     }
 
     void ContinueStagedQueue()

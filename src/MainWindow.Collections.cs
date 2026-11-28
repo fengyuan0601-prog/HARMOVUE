@@ -94,38 +94,4 @@ public sealed partial class MainWindow
         if (IsHandleCreated) BeginInvoke((Action)Arrange);
     }
 
-    void BuildQueuePage()
-    {
-        var header = new GlassCanvas { Dock = DockStyle.Top, Height = 44 };
-        var heading = Caption("", 13, bold: true);
-        header.Controls.Add(heading);
-        var empty = new GlassCanvas { Dock = DockStyle.Fill };
-        var emptyText = Caption("队列为空", 11, UiTheme.Muted);
-        emptyText.Dock = DockStyle.Fill; emptyText.TextAlign = ContentAlignment.MiddleCenter;
-        empty.Controls.Add(emptyText);
-        // Keep the shared queue directly under content: wrapping it in a new
-        // container would make Render scale this existing control a second time.
-        content.Controls.Add(header); content.Controls.Add(empty); content.Controls.Add(queue);
-        queue.BringToFront();
-        void UpdateHeading()
-        {
-            if (header.IsDisposed) return;
-            int count = player.Session.Queue.Count;
-            heading.Text = (store.State.Active == "video" ? "视频队列" : "音乐队列") + "  ·  " + count + " 项";
-            queue.Visible = count > 0; empty.Visible = count == 0;
-        }
-        void Arrange()
-        {
-            if (header.IsDisposed || dpiReady && !dpiScaled.Contains(header)) return;
-            float scale = dpiReady ? dpiFactor : 1; int P(float value) => (int)(value * scale);
-            heading.SetBounds(0, P(6), header.Width, P(30));
-        }
-        EventHandler selectionChanged = (_, _) => UpdateHeading();
-        KeyEventHandler keyDown = (_, e) => { if (e.KeyCode == Keys.Enter) { QueuePlay(queue, EventArgs.Empty); e.Handled = true; e.SuppressKeyPress = true; } };
-        queue.SelectedIndexChanged += selectionChanged; queue.KeyDown += keyDown;
-        header.Disposed += (_, _) => { queue.SelectedIndexChanged -= selectionChanged; queue.KeyDown -= keyDown; queue.Visible = true; };
-        header.SizeChanged += (_, _) => Arrange();
-        RefreshQueue(); UpdateHeading();
-        if (IsHandleCreated) BeginInvoke((Action)Arrange);
-    }
 }

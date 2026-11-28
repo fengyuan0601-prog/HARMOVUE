@@ -20,7 +20,8 @@ public sealed partial class MainWindow : Form
     static readonly SemaphoreSlim coverReadGate = new(2, 2);
     readonly CancellationTokenSource coverLifetime = new();
     readonly Dictionary<PictureBox, CancellationTokenSource> coverRequests = [];
-    sealed record CoverSource(string Id, string Path, string Folder, string Kind, string CacheDirectory, string CoverPath);
+    sealed record CoverSource(string Id, string Path, string Folder, string Kind, string CacheDirectory, string CoverPath, ArtworkQuery? Artwork);
+    readonly ArtworkCache artwork;
     readonly HashSet<Font> ownedFonts = new(ReferenceEqualityComparer.Instance);
     readonly Dictionary<(string Family, float Size, FontStyle Style), Font> sharedFonts = [];
     Font OwnedFont(float size, FontStyle style = FontStyle.Regular)
@@ -64,7 +65,7 @@ public sealed partial class MainWindow : Form
     CancellationTokenSource searchCancel = new();
     readonly System.Windows.Forms.Timer timer = new() { Interval = 200 }; readonly Panel nav = new GlassCanvas() { Dock = DockStyle.Left, Width = 76 };
     readonly Panel main = new GlassCanvas() { Dock = DockStyle.Fill }; readonly Panel toolbar = new GlassCanvas() { Dock = DockStyle.Top, Height = 96 };
-    readonly ListBox queue = new UiListBox { Dock = DockStyle.Fill }; string page = "首页"; List<Media> visible = []; DataGridView? grid; Panel? cards; bool dragging; bool full; FormBorderStyle priorBorder; Rectangle priorBounds; CancellationTokenSource? scan; Task? scanWork; bool shuttingDown; string group = "全部"; MediaList? selectedList;
+    string page = "首页"; List<Media> visible = []; DataGridView? grid; Panel? cards; bool dragging; bool full; FormBorderStyle priorBorder; Rectangle priorBounds; CancellationTokenSource? scan; Task? scanWork; bool shuttingDown; string group = "全部"; MediaList? selectedList;
     public MainWindow(string data, string[] args) : this(data, args, null) { }
     internal MainWindow(string data, string[] args, Store? preparedStore, bool deferPlayback = false, NativeWarmup? nativeWarmup = null, bool? startupVideoIntent = null)
     {
@@ -88,22 +89,26 @@ public sealed partial class MainWindow : Form
         KeyPreview = true;
         AllowDrop = true;
         using (UiPerformance.Measure("window_store_construct_call")) store = preparedStore ?? new Store(data);
+        artwork = new ArtworkCache(Path.Combine(store.DirectoryPath, "cache"), store.State.OnlineArtwork);
+        artwork.Available += OnArtworkAvailable;
+        System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += ArtworkNetworkChanged;
+        Disposed += (_, _) =>
+        {
+            System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged -= ArtworkNetworkChanged;
+            artwork.Dispose();
+        };
         Diagnostics.TraceUi(data, "store ready");
         bool previousLight = UiTheme.IsLight;
         UiTheme.SetLight(store.State.Theme == "light");
         page = store.State.Page == "首页" ? "音乐库" : store.State.Page;
         BuildChrome();
         UiTheme.RefreshControlColors(this, previousLight);
-        // This field is attached later to the queue page, so it is not yet
-        // included in the persistent chrome's palette walk.
-        if (!Contains(queue)) UiTheme.RefreshControlColors(queue, previousLight);
         Diagnostics.TraceUi(data, "chrome ready");
         using (UiPerformance.Measure("window_video_attach")) stage.Controls.Add(video);
         nint handle;
         using (UiPerformance.Measure("window_video_handle")) handle = video.Handle;
         using (UiPerformance.Measure("window_playback_construct_call")) player = new Playback(store, handle, silent: false, pcm: null, deferEngine: deferPlayback, nativeWarmup: nativeWarmup);
         Diagnostics.TraceUi(data, deferPlayback ? "playback shell ready" : "playback ready");
-        queue.DoubleClick += QueuePlay;
         video.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left && e.Clicks == 1) ToggleVideoControls(); };
         video.DoubleClick += (_, _) => { if (immersiveVideo) ToggleVideoFullscreen(); };
         video.MouseMove += (_, _) => { if (immersiveVideo && videoControlsVisible) videoInteraction = DateTime.UtcNow; };
@@ -175,7 +180,7 @@ public sealed partial class MainWindow : Form
             { e.Cancel = true; Hide(); tray.Visible = true; return; }
             gpuWarmup.Dispose();
             nativeWarmup?.Dispose();
-            shuttingDown = true; CancelPendingPlayback(); openingFiles?.Cancel(); watcher.Dispose(); tray.Dispose(); CancelScans(); CancelVideoFileCheck();
+            shuttingDown = true; artwork.Dispose(); CancelPendingPlayback(); openingFiles?.Cancel(); watcher.Dispose(); tray.Dispose(); CancelScans(); CancelVideoFileCheck();
             if (scan != null || restoreWork != null)
             {
                 e.Cancel = true;
@@ -184,7 +189,7 @@ public sealed partial class MainWindow : Form
                 return;
             }
             timer.Stop(); searchTimer.Stop(); searchTimer.Dispose(); thumbs.Cancel(); thumbs.Dispose();
-            integration?.Dispose(); player.Dispose(); stage.Dispose(); queue.Dispose(); store.Dispose();
+            integration?.Dispose(); player.Dispose(); stage.Dispose(); store.Dispose();
             // UIA disconnection makes outbound COM calls. Post this final step
             // outside the synchronous WM_CLOSE/SendMessage stack, after data
             // and playback have settled and before destroying native controls.
@@ -197,6 +202,7 @@ public sealed partial class MainWindow : Form
                 // UIA to disconnect every materialized cell again.
                 if (libraryGrid is { IsDisposed: false })
                     using (UiPerformance.Measure("shutdown_grid_clear")) libraryGrid.RowCount = 0;
+                if (queueGrid is { IsDisposed: false }) queueGrid.Rows.Clear();
                 uiPerformance.Dispose();
                 finalCloseReady = true; Close();
             }));
@@ -252,6 +258,7 @@ public sealed partial class MainWindow : Form
     {
         // Keep the one virtual table/its HWND between browse pages. Destroying
         // it per navigation also disconnects every materialized UIA cell.
+        if (ReferenceEquals(c, queuePageHost)) return;
         if (ReferenceEquals(c, libraryTableHost)) { if (c.Parent != content) { c.Parent?.Controls.Remove(c); content.Controls.Add(c); } return; }
         if (RetainLibraryShelf(c) || RetainLibraryChrome(c)) return;
         dpiScaled.Remove(c);
@@ -334,8 +341,7 @@ public sealed partial class MainWindow : Form
         InvalidateLibraryChromeEnvironment();
         if (stage.Parent != null)
             stage.Parent.Controls.Remove(stage);
-        if (queue.Parent != null)
-            queue.Parent.Controls.Remove(queue);
+        if (queuePageHost is { IsDisposed: false }) queuePageHost.Visible = false;
         foreach (Control c in content.Controls.Cast<Control>().ToArray())
             Release(c);
         if (libraryTableHost is { IsDisposed: false } retainedTable && !WantsLibraryTable()) retainedTable.Visible = false;
@@ -344,7 +350,6 @@ public sealed partial class MainWindow : Form
         grid = null;
         cards = null;
         layoutAlbumShelf = null;
-        musicQueue = null;
         subtitleAppearanceButton = null;
         }
         using (UiPerformance.Measure("render_build", page))
@@ -451,7 +456,7 @@ public sealed partial class MainWindow : Form
     void EnsureSearch(string term)
     {
         if (shuttingDown) return;
-        int libraryRevision = store.Revision;
+        int libraryRevision = store.SearchRevision;
         if (indexedQuery == term && searchStoreRevision == libraryRevision) return;
         searchCancel.Cancel(); searchCancel.Dispose(); searchCancel = new();
         indexedQuery = term; searchStoreRevision = libraryRevision; searchMatches = []; searchPending = true;
@@ -490,7 +495,7 @@ public sealed partial class MainWindow : Form
             matches = documents.Where(d => d.Text.Contains(term, StringComparison.OrdinalIgnoreCase)).Select(d => d.Id).ToHashSet();
         }
         if (cancel.IsCancellationRequested || shuttingDown || IsDisposed || revision != searchRevision) return;
-        if (libraryRevision != store.Revision)
+        if (libraryRevision != store.SearchRevision)
         {
             indexedQuery = ""; searchStoreRevision = -1;
             if (page is not "正在播放" and not "设置" and not "播放队列" and not "歌单与集合") Render();
@@ -732,6 +737,7 @@ public sealed partial class MainWindow : Form
         }
         Item("更换本地封面", () => { using var f = new OpenFileDialog { Filter = "图片|*.jpg;*.jpeg;*.png" }; if (f.ShowDialog() == DialogResult.OK) { using (var check = Image.FromFile(f.FileName)) { } m.CoverPath = Path.GetFullPath(f.FileName); store.SaveMetadata(m); footerMediaId = null; Render(); UpdatePlayerChrome(); } });
         if (m.CoverPath.Length > 0) Item("使用自动封面", () => { m.CoverPath = ""; store.SaveMetadata(m); footerMediaId = null; Render(); UpdatePlayerChrome(); });
+        if (ArtworkQuery.From(m) is { } artworkQuery && artwork.Credit(artworkQuery) is { } credit) Item("在线封面来源", () => ShowArtworkCredit(credit));
         Item("音视频详情", () => MessageBox.Show($"{m.Title}\n{m.Path}\n\n源文件：{m.Codec}\n格式说明：{m.FormatNote}\n采样率：{(m.Rate > 0 ? m.Rate.ToString() : "未知")} Hz\n位深：{(m.Bits > 0 ? m.Bits.ToString() : "未知")}\n声道：{(m.Channels > 0 ? m.Channels.ToString() : "未知")}\n画面：{m.Width} × {m.Height}\n大小：{m.Size:N0} 字节\nCUE 起点：{m.Start:F3} 秒\n\n当前设备输出（仅正在播放时有效）：\n{player.ReadEngineProperty("audio-out-params")}\n设备：{player.ReadEngineProperty("audio-device")}", "媒体详情"));
         Item("重新定位文件", () => { using var f = new OpenFileDialog(); if (f.ShowDialog() == DialogResult.OK) { store.RelinkFile(m, f.FileName); Render(); if (m.Kind == "video") RequestVideoFileCheck(force: true); } });
         return menu;
@@ -842,40 +848,7 @@ public sealed partial class MainWindow : Form
         Render();
         status.Text = $"已导入 {result.Lists.Sum(l => l.Items.Count)} 项，音乐与视频分别保存；离线 {result.Offline} 项，跳过 {result.Skipped} 项（网络地址、不支持或无效路径）。";
     }
-    void RefreshQueue()
-    {
-        railQueueDirty = true;
-        // Most playback changes happen while this full list is detached. Do
-        // not populate thousands of native ListBox items nobody can see.
-        if (queue.Parent == null && musicQueue is not { IsDisposed: false }) return;
-        using var measurement = UiPerformance.Measure("queue_rebuild", count: player.Session.Queue.Count);
-        queue.BeginUpdate();
-        musicQueue?.BeginUpdate();
-        try
-        {
-        queue.Items.Clear();
-        foreach (var id in player.Session.Queue)
-        {
-            var media = store.FindById(id);
-            queue.Items.Add(media == null ? "离线记录" : new MediaRow(media, media.Kind == "music" ? media.Artist.Length > 0 ? media.Artist : "本地音乐 · " + DurationText(media.Duration) : media.Watch + " · " + DurationText(media.Duration)));
-        }
-        if (queue.Items.Count > player.Session.Index)
-            queue.SelectedIndex = player.Session.Index;
-        if (musicQueue is { IsDisposed: false })
-        {
-            musicQueue.Items.Clear();
-            foreach (var item in queue.Items) musicQueue.Items.Add(item);
-            if (musicQueue.Items.Count > player.Session.Index) musicQueue.SelectedIndex = player.Session.Index;
-        }
-        }
-        finally { musicQueue?.EndUpdate(); queue.EndUpdate(); }
-    }
-    void QueuePlay(object? sender, EventArgs e)
-    {
-        if (queue.SelectedIndex >= 0)
-            SelectQueue(queue.SelectedIndex);
-    }
-    string? lastNowId; ListBox? musicQueue;
+    string? lastNowId;
     void NowPlaying() => BuildNowPlaying();
     Label? lyrics;
     LyricsContent? activeLyrics;
@@ -894,7 +867,7 @@ public sealed partial class MainWindow : Form
             var result = await LocalLyrics.ReadTrackAsync(path, m.DownloadedLyrics, request.Token);
             if (request.IsCancellationRequested || target.IsDisposed || !ReferenceEquals(lyrics, target) || player.Current?.Id != id || player.Current.Path != path) return;
             activeLyrics = result;
-            double position = result.Timeline(player.Position, player.CurrentStart);
+            double position = result.Timeline(player.Position, player.CurrentStart, m.LyricsDelayMilliseconds);
             target.Text = result.Lines.Count == 0 ? result.Text.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? ""
                 : result.Lines.LastOrDefault(l => l.Time <= position).Text ?? "";
         }
@@ -1130,12 +1103,31 @@ public sealed partial class MainWindow : Form
             finally { completion.TrySetResult(); }
         }
     }
-    void CancelScans() { scanGeneration++; scan?.Cancel(); }
-    async Task ScanAll()
+    CancellationTokenSource? applyingDirectoryRenames;
+    void CancelScans() { scanGeneration++; scan?.Cancel(); applyingDirectoryRenames?.Cancel(); }
+    async Task ScanAll(bool changedByWatcher = false)
     {
-        if (scan != null || shuttingDown || restoringLibrary) return;
-        RequestVideoFileCheck(force: true);
+        if (scan != null || applyingDirectoryRenames != null || shuttingDown || restoringLibrary) return;
         int generation = scanGeneration;
+        var changes = watcher.TakeChanges();
+        if (changes.Renames.Length != 0)
+        {
+            using var renameRequest = new CancellationTokenSource();
+            applyingDirectoryRenames = renameRequest;
+            try
+            {
+                var roots = store.State.Roots.Where(root => !root.Paused).Select(root => root.Path).ToArray();
+                if (player.Current is { Kind: "video" } current && changes.Renames.Any(change => change.Before.Equals(current.Path, StringComparison.OrdinalIgnoreCase)))
+                    player.SavePosition();
+                var relinked = await Task.Run(() => store.ApplyVideoRenames(changes.Renames, roots, renameRequest.Token), renameRequest.Token);
+                if (!shuttingDown && !restoringLibrary && !renameRequest.IsCancellationRequested) player.ApplyVideoRelinks(relinked);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); }
+            finally { applyingDirectoryRenames = null; }
+        }
+        if (shuttingDown || restoringLibrary || generation != scanGeneration) return;
+        RequestVideoFileCheck(force: true, changedPaths: changedByWatcher && !changes.NeedsFullCheck ? changes.Paths : null);
         foreach (var r in store.State.Roots.Where(r => !r.Paused).ToArray())
         {
             if (shuttingDown || restoringLibrary || generation != scanGeneration) break;
@@ -1157,7 +1149,9 @@ public sealed partial class MainWindow : Form
         if (shuttingDown || box.IsDisposed) return;
         // Snapshot only the data needed for image I/O; no Media or Control is
         // accessed by the worker. A footer request survives browse-page changes.
-        var source = new CoverSource(m.Id, m.Path, m.Folder, m.Kind, Path.Combine(store.DirectoryPath, "cache"), m.CoverPath);
+        var source = MakeCoverSource(m);
+        if (!shownCovers.ContainsKey(box)) box.Disposed += (_, _) => shownCovers.Remove(box);
+        shownCovers[box] = (m, completed);
         bool persistent = ReferenceEquals(box, footerCover) || ReferenceEquals(box, railCover);
         var request = CancellationTokenSource.CreateLinkedTokenSource(coverLifetime.Token, persistent ? CancellationToken.None : thumbs.Token);
         if (coverRequests.TryGetValue(box, out var previous)) previous.Cancel();
@@ -1194,7 +1188,7 @@ public sealed partial class MainWindow : Form
             request.Dispose();
         }
     }
-    static async Task<Bitmap?> ReadCover(CoverSource source, CancellationToken cancel)
+    async Task<Bitmap?> ReadCover(CoverSource source, CancellationToken cancel)
     {
         using (UiPerformance.Measure("cover_queue", source.Kind)) await coverReadGate.WaitAsync(cancel).ConfigureAwait(false);
         Bitmap? image = null;
@@ -1202,27 +1196,21 @@ public sealed partial class MainWindow : Form
         {
             using var measurement = UiPerformance.Measure("cover_worker", source.Kind);
             cancel.ThrowIfCancellationRequested();
-            string cache = Path.Combine(source.CacheDirectory, source.Id + ".jpg");
-            string? path = File.Exists(source.CoverPath) ? source.CoverPath : File.Exists(cache) ? cache : new[] { Path.ChangeExtension(source.Path, ".jpg"), Path.Combine(source.Folder, "cover.jpg"), Path.Combine(source.Folder, "folder.jpg"), Path.Combine(source.Folder, "poster.jpg") }.FirstOrDefault(File.Exists);
-            if (path == null && source.Kind == "video" && File.Exists(source.Path))
+            image = TryLocalCover(source);
+            if (image == null && source.Artwork is { } query)
             {
-                await Enrichment.Thumbnail(new Media { Id = source.Id, Path = source.Path, Kind = source.Kind }, source.CacheDirectory, cancel).ConfigureAwait(false);
-                if (File.Exists(cache)) path = cache;
+                var online = artwork.Read(query);
+                if (online != null) image = TryCoverBytes(online.Bytes);
+                else artwork.Queue(query);
             }
-            cancel.ThrowIfCancellationRequested();
-            if (path != null)
+            if (image == null && source.Kind == "video")
             {
-                using var original = Image.FromFile(path);
-                image = DisplayCover(original);
-            }
-            else if (source.Kind == "music" && File.Exists(source.Path))
-            {
-                using var file = TagLib.File.Create(source.Path);
-                if (file.Tag.Pictures.Length > 0)
+                string cache = Path.Combine(source.CacheDirectory, source.Id + ".jpg");
+                image = TryCoverFile(cache);
+                if (image == null && File.Exists(source.Path))
                 {
-                    using var stream = new MemoryStream(file.Tag.Pictures[0].Data.Data);
-                    using var original = Image.FromStream(stream);
-                    image = DisplayCover(original);
+                    await Enrichment.Thumbnail(new Media { Id = source.Id, Path = source.Path, Kind = source.Kind }, source.CacheDirectory, cancel).ConfigureAwait(false);
+                    image = TryCoverFile(cache);
                 }
             }
             cancel.ThrowIfCancellationRequested();
@@ -1242,7 +1230,7 @@ public sealed partial class MainWindow : Form
         if (scan != null && scanProgress.Take() is { } progress) status.Text = "扫描：" + Path.GetFileName(progress);
         if(++scanTicks%3000==0 && scan==null && store.State.PeriodicScan && !shuttingDown)_=ScanAll();
         if (!shuttingDown && watcher.RequestRetry()) { status.Text = "部分目录监听暂不可用，正在重试。"; messageUntil = DateTime.Now.AddSeconds(4); }
-        if (watcher.Due && scan == null && !shuttingDown) { watcher.Acknowledge(); _ = ScanAll(); }
+        if (watcher.Due && scan == null && applyingDirectoryRenames == null && !shuttingDown) _ = ScanAll(changedByWatcher: true);
         if (Visible && (store.State.WatchFolders || store.State.PeriodicScan) && (page is "首页" or "视频库" or "收藏"))
             RequestVideoFileCheck();
         using (UiPerformance.Measure("playback_tick")) player.Tick();
@@ -1259,7 +1247,7 @@ public sealed partial class MainWindow : Form
             clock.Text = Time(player.Position) + " / " + Time(duration);
             if (lyrics is { IsDisposed: false } && activeLyrics is { Lines.Count: > 0 } captions)
             {
-                double position = captions.Timeline(player.Position, player.CurrentStart);
+                double position = captions.Timeline(player.Position, player.CurrentStart, player.Current?.LyricsDelayMilliseconds ?? 0);
                 lyrics.Text = captions.Lines.LastOrDefault(l => l.Time <= position).Text ?? "";
             }
         }

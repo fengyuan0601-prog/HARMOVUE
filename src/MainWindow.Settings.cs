@@ -70,6 +70,13 @@ public sealed partial class MainWindow
             if (!root.Paused) RefreshRootAvailability(root.Path, rootStatus);
         }
         Row("重新扫描", "检查新增、变更和已缺失的视频。", ActionsFor(("开始扫描", () => { _ = ScanAll(); }, 108), ("取消扫描", CancelScans, 108)), 224);
+        Row("缺失视频", "为已移动的影片恢复收藏和观看进度。", Action("重新关联", RecoverMissingVideo));
+        Toggle("在线补封面", "自动查询缺失的封面。只发送专辑名和歌手，或片名和年份。", store.State.OnlineArtwork, value =>
+        {
+            store.State.OnlineArtwork = value;
+            artwork.SetEnabled(value);
+            if (value) RefreshArtwork();
+        });
         Toggle("自动检查目录", "每 10 分钟增量检查一次。", store.State.PeriodicScan, value => store.State.PeriodicScan = value);
         Toggle("实时监听变化", "文件变化时更新播放器记录。", store.State.WatchFolders, value => { store.State.WatchFolders = value; UpdateWatchers(); });
 
@@ -174,7 +181,7 @@ public sealed partial class MainWindow
             restoreWork = Task.Run(() => store.Restore(dialog.FileName));
             await restoreWork;
             if (shuttingDown) return;
-            player.ApplySettings(); volume.Value = Math.Clamp(store.State.Volume, 0, 100); UpdateWatchers(); ApplyAppearance();
+            player.ApplySettings(); artwork.SetEnabled(store.State.OnlineArtwork); volume.Value = Math.Clamp(store.State.Volume, 0, 100); UpdateWatchers(); ApplyAppearance();
             status.Text = "恢复完成；恢复前数据已自动保留在 Data 中。";
         }
         catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!shuttingDown) status.Text = "恢复失败：" + error.Message; }
@@ -194,7 +201,6 @@ public sealed partial class MainWindow
         bool previousLight = UiTheme.IsLight;
         UiTheme.SetLight(store.State.Theme == "light");
         UiTheme.RefreshControlColors(this, previousLight);
-        if (!Contains(queue)) UiTheme.RefreshControlColors(queue, previousLight);
         if (!Contains(stage)) UiTheme.RefreshControlColors(stage, previousLight);
         UiTheme.WindowChrome(this, !immersiveVideo);
         // Recreate only the browsing controls. The playback engine, its video

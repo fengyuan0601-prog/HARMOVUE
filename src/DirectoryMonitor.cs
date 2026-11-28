@@ -3,6 +3,9 @@
 
 namespace LocalMedia;
 
+internal sealed record MediaRename(string Before, string After);
+internal sealed record DirectoryChanges(HashSet<string> Paths, MediaRename[] Renames, bool NeedsFullCheck);
+
 // Native directory handles belong to one worker. Configure/Dispose only publish
 // intent; a sleeping share can never hold a lock needed by the UI thread.
 public sealed class DirectoryMonitor : IDisposable
@@ -11,6 +14,9 @@ public sealed class DirectoryMonitor : IDisposable
     readonly Func<string, FileSystemWatcher> create;
     readonly Dictionary<string, FileSystemWatcher> watches = new(StringComparer.OrdinalIgnoreCase);
     readonly System.Collections.Concurrent.ConcurrentQueue<string> errors = new();
+    readonly HashSet<string> changedPaths = new(StringComparer.OrdinalIgnoreCase);
+    readonly List<MediaRename> renames = [];
+    bool fullCheck;
     string[] wanted = [], active = [];
     int revision;
     bool running;
@@ -22,6 +28,15 @@ public sealed class DirectoryMonitor : IDisposable
     public bool RetryDue => Interlocked.Read(ref retryAt) is long value && value != 0 && DateTime.UtcNow.Ticks >= value;
     internal bool IsWatching(string path) => !disposed && Volatile.Read(ref active).Contains(path, StringComparer.OrdinalIgnoreCase);
     public void Acknowledge() => Interlocked.Exchange(ref changed, 0);
+    internal DirectoryChanges TakeChanges()
+    {
+        lock (gate)
+        {
+            var result = new DirectoryChanges(new(changedPaths, StringComparer.OrdinalIgnoreCase), renames.ToArray(), fullCheck);
+            changedPaths.Clear(); renames.Clear(); fullCheck = false; Acknowledge();
+            return result;
+        }
+    }
     public void Configure(IEnumerable<string> roots)
     {
         var paths = roots.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -29,7 +44,7 @@ public sealed class DirectoryMonitor : IDisposable
         {
             if (disposed) return;
             wanted = paths; revision++;
-            if (paths.Length == 0) Acknowledge();
+            if (paths.Length == 0) { changedPaths.Clear(); renames.Clear(); fullCheck = false; Acknowledge(); }
             Start();
         }
     }
@@ -66,7 +81,7 @@ public sealed class DirectoryMonitor : IDisposable
                     watch.IncludeSubdirectories = true;
                     watch.NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size;
                     watch.Created += Change; watch.Deleted += Change; watch.Changed += Change; watch.Renamed += Change;
-                    watch.Error += (_, _) => { if (disposed) return; errors.Enqueue(path); Interlocked.Exchange(ref changed, DateTime.UtcNow.Ticks); Interlocked.Exchange(ref retryAt, DateTime.UtcNow.AddSeconds(15).Ticks); };
+                    watch.Error += (_, _) => { lock (gate) { if (disposed) return; fullCheck = true; errors.Enqueue(path); Interlocked.Exchange(ref changed, DateTime.UtcNow.Ticks); Interlocked.Exchange(ref retryAt, DateTime.UtcNow.AddSeconds(15).Ticks); } };
                     watch.EnableRaisingEvents = true;
                     if (Stale(version)) { watch.Dispose(); continue; }
                     watches.Add(path, watch); added = true;
@@ -75,7 +90,8 @@ public sealed class DirectoryMonitor : IDisposable
                 { watch?.Dispose(); failedAny = true; }
             }
             Volatile.Write(ref active, watches.Keys.ToArray());
-            if (added && paths.Length > 0) Interlocked.Exchange(ref changed, DateTime.UtcNow.Ticks); // Catch changes during async setup.
+            if (added && paths.Length > 0)
+                lock (gate) { if (!disposed && revision == version) { fullCheck = true; Interlocked.Exchange(ref changed, DateTime.UtcNow.Ticks); } }
             Interlocked.Exchange(ref retryAt, failedAny || !errors.IsEmpty ? DateTime.UtcNow.AddSeconds(15).Ticks : 0);
             lock (gate)
             {
@@ -87,11 +103,22 @@ public sealed class DirectoryMonitor : IDisposable
     }
     void Change(object sender, FileSystemEventArgs e)
     {
-        lock (gate) { if (disposed || sender is FileSystemWatcher watch && !wanted.Contains(watch.Path, StringComparer.OrdinalIgnoreCase)) return; }
         string extension = Path.GetExtension(e.FullPath).ToLowerInvariant();
         string old = e is RenamedEventArgs renamed ? Path.GetExtension(renamed.OldFullPath).ToLowerInvariant() : "";
-        if (extension.Length == 0 || Scanner.Extensions.Contains(extension) || Scanner.Extensions.Contains(old) || extension is ".cue" or ".jpg" or ".jpeg" or ".png" || old == ".cue")
+        bool media = Scanner.Extensions.Contains(extension), oldMedia = Scanner.Extensions.Contains(old);
+        if (extension.Length != 0 && !media && !oldMedia && extension is not (".cue" or ".jpg" or ".jpeg" or ".png") && old != ".cue") return;
+        lock (gate)
+        {
+            if (disposed || sender is FileSystemWatcher watch && !wanted.Contains(watch.Path, StringComparer.OrdinalIgnoreCase)) return;
+            if (changedPaths.Count >= 4096 || extension.Length == 0) fullCheck = true;
+            else if (media) changedPaths.Add(e.FullPath);
+            if (e is RenamedEventArgs moved && oldMedia)
+            {
+                if (changedPaths.Count < 4096) changedPaths.Add(moved.OldFullPath);
+                if (media && renames.Count < 2048) renames.Add(new(moved.OldFullPath, moved.FullPath));
+            }
             Interlocked.Exchange(ref changed, DateTime.UtcNow.Ticks);
+        }
     }
     public void Dispose()
     {

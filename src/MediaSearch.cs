@@ -67,7 +67,10 @@ internal sealed class MediaSearch
     {
         cancel.ThrowIfCancellationRequested();
         string literal = Literal(query.Trim()), compact = Compact(query);
-        bool roman = compact.Length > 0 && compact.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9');
+        // Symbols such as the pluses in C++ are search terms, not pinyin separators.
+        bool roman = compact.Length > 0 && compact.All(char.IsAsciiLetterOrDigit)
+            && literal.All(c => char.IsAsciiLetterOrDigit(c) || char.IsWhiteSpace(c)
+                || CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark || char.IsLetter(c) && c is >= '\u00c0' and <= '\u024f');
         HashSet<string> result = [];
         HashSet<string>? live = ReferenceEquals(lastDocuments, documents) ? null : [];
         // A Chinese or other non-Roman query can only match literal text. Do

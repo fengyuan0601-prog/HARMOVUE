@@ -46,9 +46,13 @@ public sealed partial class MainWindow
 
         var hint = new Label
         {
-            Text = "正在读取歌词…", ForeColor = UiTheme.Muted, Dock = DockStyle.Top,
-            Height = P(28), TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true
+            Text = "正在读取歌词…", ForeColor = UiTheme.Muted, Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true
         };
+        var tools = new Panel { Dock = DockStyle.Top, Height = P(32) };
+        var adjust = new UiButton { Text = "校准", Dock = DockStyle.Right, Width = P(68), Style = UiButtonStyle.Quiet, AccessibleName = "校准歌词时间" };
+        var local = new UiButton { Text = "恢复本地歌词", Dock = DockStyle.Right, Width = P(118), Style = UiButtonStyle.Quiet, Visible = media.DownloadedLyrics != null };
+        tools.Controls.AddRange([hint, adjust, local]);
         var results = new SettingsChoiceList { Dock = DockStyle.Fill, AccessibleName = "可下载的歌词", Font = Font, Visible = false };
         var preview = new RichTextBox
         {
@@ -60,7 +64,17 @@ public sealed partial class MainWindow
         body.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
         body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         body.Controls.Add(results, 0, 0); body.Controls.Add(preview, 0, 1);
-        dialog.Body.Controls.Add(body); dialog.Body.Controls.Add(hint); dialog.Body.Controls.Add(query);
+        dialog.Body.Controls.Add(body); dialog.Body.Controls.Add(tools); dialog.Body.Controls.Add(query);
+
+        adjust.Click += (_, _) => Try(() => AdjustLyricsTiming(dialog, media));
+        local.Click += (_, _) => Try(() =>
+        {
+            store.SaveLyrics(media, null);
+            if (player.Current?.Id == media.Id && page == "正在播放") ReadLyrics(media);
+            status.Text = "已恢复本地歌词";
+            messageUntil = DateTime.Now.AddSeconds(4);
+            dialog.DialogResult = DialogResult.Cancel;
+        });
 
         dialog.SaveButton.Enabled = false;
         bool startedSearch = false, searchingLyrics = false;
@@ -164,6 +178,22 @@ public sealed partial class MainWindow
         store.SaveLyrics(media, choice.Lyrics);
         status.Text = "歌词已保存";
         messageUntil = DateTime.Now.AddSeconds(4);
+        if (player.Current?.Id == media.Id && page == "正在播放") ReadLyrics(media);
+    }
+
+    void AdjustLyricsTiming(Form owner, Media media)
+    {
+        using var dialog = new SettingsDialog("歌词校准", "负数提前，正数延后，单位毫秒。", new Size(420, 218), dpiFactor, Font, "应用");
+        var time = new NumericUpDown
+        {
+            Width = (int)(160 * dpiFactor), Dock = DockStyle.Top,
+            Minimum = -SavedLyrics.MaximumAdjustmentMilliseconds, Maximum = SavedLyrics.MaximumAdjustmentMilliseconds, Increment = 100,
+            Value = Math.Clamp(media.LyricsDelayMilliseconds, -SavedLyrics.MaximumAdjustmentMilliseconds, SavedLyrics.MaximumAdjustmentMilliseconds),
+            BackColor = UiTheme.Elevated, ForeColor = UiTheme.Ink, AccessibleName = "歌词偏移（毫秒）"
+        };
+        dialog.Body.Controls.Add(time);
+        if (dialog.ShowDialog(owner) != DialogResult.OK) return;
+        store.AdjustLyrics(media, (int)time.Value);
         if (player.Current?.Id == media.Id && page == "正在播放") ReadLyrics(media);
     }
 }

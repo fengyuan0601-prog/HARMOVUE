@@ -10,13 +10,15 @@ namespace LocalMedia;
 public sealed record SavedLyrics(string Text, bool Timed)
 {
     internal const int MaximumLength = 64 * 1024;
+    internal const int MaximumAdjustmentMilliseconds = 60_000;
     internal bool IsValid() => !string.IsNullOrWhiteSpace(Text) && Text.Length <= MaximumLength && !Text.Contains('\0');
 }
 
 internal sealed record LyricsContent(string Text, List<(double Time, string Text)> Lines, bool TrackRelative = false)
 {
     public string Preview => Lines.Count == 0 ? Text : string.Join(Environment.NewLine, Lines.Select(line => line.Text));
-    public double Timeline(double position, double trackStart) => TrackRelative ? position : position + trackStart;
+    public double Timeline(double position, double trackStart, int delayMilliseconds = 0) =>
+        (TrackRelative ? position : position + trackStart) - delayMilliseconds / 1000d;
 }
 
 internal static class LocalLyrics
@@ -32,15 +34,25 @@ internal static class LocalLyrics
     internal static LyricsContent Parse(string text, bool timed, bool trackRelative, CancellationToken cancel)
     {
         var lines = new List<(double Time, string Text)>();
+        int offsetMilliseconds = 0;
         if (timed)
             foreach (string line in text.Split('\n'))
             {
                 cancel.ThrowIfCancellationRequested();
+                var trimmed = line.AsSpan().Trim();
+                if (trimmed.StartsWith("[offset:", StringComparison.OrdinalIgnoreCase) && trimmed.EndsWith("]")
+                    && int.TryParse(trimmed[8..^1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int offset))
+                {
+                    offsetMilliseconds = offset;
+                    continue;
+                }
                 string caption = stamp.Replace(line, "").Trim();
                 foreach (Match match in stamp.Matches(line))
                     if (int.TryParse(match.Groups[1].Value, out int minutes) && double.TryParse(match.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds))
                         lines.Add((minutes * 60 + seconds, caption));
             }
+        if (offsetMilliseconds != 0)
+            for (int i = 0; i < lines.Count; i++) lines[i] = (lines[i].Time - offsetMilliseconds / 1000d, lines[i].Text);
         return new LyricsContent(text, lines.OrderBy(line => line.Time).ToList(), trackRelative);
     }
 

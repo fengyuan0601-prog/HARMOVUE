@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 HARMOVUE contributors
+
+namespace LocalMedia;
+
+internal static class ArtworkAuditTest
+{
+    public static void Run(string data, Action<bool, string> check)
+    {
+        string root = Path.Combine(data, "audit-fixes"), mediaRoot = Path.Combine(root, "media");
+        Directory.CreateDirectory(mediaRoot);
+        string before = Path.Combine(mediaRoot, "original.mp4"), after = Path.Combine(mediaRoot, "renamed.mp4");
+        File.WriteAllText(before, "owned rename fixture");
+        var song = new Media { Path = Path.Combine(mediaRoot, "one.flac"), Album = "Discovery", Artist = "Daft Punk", Kind = "music" };
+        var secondSong = new Media { Path = Path.Combine(mediaRoot, "two.flac"), Album = "Discovery", Artist = "Daft Punk", Kind = "music" };
+        var index = new Media { Path = before, Size = new FileInfo(before).Length, ModifiedUtc = File.GetLastWriteTimeUtc(before), Kind = "video", Title = "original",
+            Position = 4, Watch = "未看完", Favorite = true, Bookmarks = [2] };
+        string database = Path.Combine(root, "store");
+        using (var store = new Store(database))
+        {
+            store.Upsert([song, secondSong, index]);
+            int browse = store.Revision, search = store.SearchRevision;
+            song.Position = 8;
+            store.SavePlayback(song);
+            check(store.Revision == browse && store.SearchRevision == search, "progress-only checkpoints keep the browsing and search snapshots valid");
+            song.Title = "Updated search record";
+            store.SaveMetadata(song);
+            check(store.Revision > browse && store.SearchRevision > search, "changing searchable metadata invalidates both snapshots");
+
+            File.Move(before, after);
+            var moved = store.ApplyVideoRenames([new(before, after)], [mediaRoot], default);
+            check(moved.Count == 1 && store.BrowsableMedia().Contains(index) && index.Path == after && index.Position == 4 && index.Favorite,
+                "watched rename keeps the same video record and its progress");
+
+            string anotherPath = Path.Combine(mediaRoot, "rescanned.mp4");
+            File.Move(after, anotherPath);
+            var duplicate = new Media { Path = anotherPath, Kind = "video", Title = "rescanned", Bookmarks = [3] };
+            store.Upsert([duplicate]);
+            store.State.Video.Queue = [index.Id, duplicate.Id, index.Id];
+            store.State.Lists.Add(new MediaList { Name = "Test", Video = true, Items = [duplicate.Id] });
+            store.RefreshVideoFiles(default, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { after });
+            var recovered = store.RecoverMissingVideo(index, duplicate, null, default);
+            check(recovered.RemovedId == duplicate.Id && store.FindById(duplicate.Id) == null && store.FindById(index.Id) is { Favorite: true, Position: 4 }
+                && index.Path == anotherPath && index.Bookmarks.SequenceEqual([2d, 3d]) && store.State.Video.Queue.All(id => id == index.Id)
+                && store.State.Lists[0].Items.Single() == index.Id && File.Exists(anotherPath), "manual recovery merges the duplicate and preserves all queue occurrences and collection references");
+
+            const string text = "[offset:1000]\n[00:02.00]First\n[00:04.00]Second";
+            store.SaveLyrics(song, new SavedLyrics(text, true));
+            store.AdjustLyrics(song, 200);
+            var lyrics = LocalLyrics.ReadTrackAsync(song.Path, song.DownloadedLyrics, default).GetAwaiter().GetResult();
+            check(lyrics.Lines[0].Time == 1 && lyrics.Lines[1].Time == 3 && lyrics.Timeline(1.2, 0, song.LyricsDelayMilliseconds) == 1,
+                "LRC global advance and per-track delay compose on the track timeline");
+        }
+        using (var store = new Store(database))
+        {
+            var saved = store.FindById(song.Id)!;
+            check(saved.LyricsDelayMilliseconds == 200 && store.FindById(index.Id)?.Path.EndsWith("rescanned.mp4", StringComparison.Ordinal) == true,
+                "renamed path and lyrics adjustment persist on reopen");
+            File.WriteAllText(Path.ChangeExtension(saved.Path, ".lrc"), "[00:00.00]Local original");
+            store.SaveLyrics(saved, null);
+            var local = LocalLyrics.ReadTrackAsync(saved.Path, saved.DownloadedLyrics, default).GetAwaiter().GetResult();
+            check(local.Lines.Single().Text == "Local original" && saved.LyricsDelayMilliseconds == 0, "restoring local lyrics clears only the downloaded selection and its delay");
+        }
+
+        var first = ArtworkQuery.From(song);
+        var second = ArtworkQuery.From(secondSong);
+        var film = ArtworkQuery.From(new Media { Kind = "video", Title = "Night.of.the.Living.Dead.1968.1080p.BluRay" });
+        var television = ArtworkQuery.From(new Media { Kind = "video", Title = "Better Call Saul (2015) S01E01" });
+        check(first?.Key == second?.Key && first?.Title == "Discovery" && first.Artist == "Daft Punk"
+            && film is { Year: 1968, Title: "Night of the Living Dead" } && television is { Series: true, Year: 2015, Title: "Better Call Saul" },
+            "artwork queries deduplicate albums and use the cleaned video title and release year");
+        check(ArtworkQuery.From(new Media { Kind = "video", Title = "VID_20261128_123" }) == null
+            && ArtworkQuery.From(new Media { Kind = "video", Title = "D:\\Private\\sample.mp4" }) == null, "video lookups skip camera filenames and absolute paths");
+    }
+}
