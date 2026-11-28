@@ -7,12 +7,43 @@ using System.Text.RegularExpressions;
 
 namespace LocalMedia;
 
-internal sealed record LyricsContent(string Text, List<(double Time, string Text)> Lines);
+public sealed record SavedLyrics(string Text, bool Timed)
+{
+    internal const int MaximumLength = 64 * 1024;
+    internal bool IsValid() => !string.IsNullOrWhiteSpace(Text) && Text.Length <= MaximumLength && !Text.Contains('\0');
+}
+
+internal sealed record LyricsContent(string Text, List<(double Time, string Text)> Lines, bool TrackRelative = false)
+{
+    public string Preview => Lines.Count == 0 ? Text : string.Join(Environment.NewLine, Lines.Select(line => line.Text));
+    public double Timeline(double position, double trackStart) => TrackRelative ? position : position + trackStart;
+}
+
 internal static class LocalLyrics
 {
     const int MaximumBytes = 2 * 1024 * 1024;
     static readonly SemaphoreSlim slots = new(2, 2);
     static readonly Regex stamp = new(@"\[(\d{1,5}):(\d{1,2}(?:\.\d{1,5})?)\]", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+    public static Task<LyricsContent> ReadTrackAsync(string mediaPath, SavedLyrics? downloaded, CancellationToken cancel) =>
+        downloaded is { } saved && saved.IsValid()
+            ? Task.Run(() => Parse(saved.Text, saved.Timed, trackRelative: true, cancel), cancel)
+            : ReadAsync(mediaPath, cancel);
+
+    internal static LyricsContent Parse(string text, bool timed, bool trackRelative, CancellationToken cancel)
+    {
+        var lines = new List<(double Time, string Text)>();
+        if (timed)
+            foreach (string line in text.Split('\n'))
+            {
+                cancel.ThrowIfCancellationRequested();
+                string caption = stamp.Replace(line, "").Trim();
+                foreach (Match match in stamp.Matches(line))
+                    if (int.TryParse(match.Groups[1].Value, out int minutes) && double.TryParse(match.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds))
+                        lines.Add((minutes * 60 + seconds, caption));
+            }
+        return new LyricsContent(text, lines.OrderBy(line => line.Time).ToList(), trackRelative);
+    }
+
     public static async Task<LyricsContent> ReadAsync(string mediaPath, CancellationToken cancel)
     {
         var work = Task.Run(async () =>
@@ -40,16 +71,7 @@ internal static class LocalLyrics
                 else
                     try { text = new UTF8Encoding(false, true).GetString(raw).TrimStart('\uFEFF'); }
                     catch (DecoderFallbackException) { text = Encoding.GetEncoding(936).GetString(raw); }
-                var lines = new List<(double Time, string Text)>();
-                foreach (string line in text.Split('\n'))
-                {
-                    cancel.ThrowIfCancellationRequested();
-                    string caption = stamp.Replace(line, "").Trim();
-                    foreach (Match match in stamp.Matches(line))
-                        if (int.TryParse(match.Groups[1].Value, out int minutes) && double.TryParse(match.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds))
-                            lines.Add((minutes * 60 + seconds, caption));
-                }
-                return new LyricsContent(text, lines.OrderBy(l => l.Time).ToList());
+                return Parse(text, timed: true, trackRelative: false, cancel);
             }
             finally { slots.Release(); }
         }, cancel);

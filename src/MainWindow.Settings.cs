@@ -64,12 +64,12 @@ public sealed partial class MainWindow
         foreach (var root in store.State.Roots.ToArray())
         {
             var actions = ActionsFor((root.Paused ? "启用" : "暂停", () => { root.Paused = !root.Paused; store.SaveState(); UpdateWatchers(); Render(); }, 64),
-                ("重新关联", () => { using var folder = new FolderBrowserDialog { Description = "选择这个媒体目录的新位置" }; if (folder.ShowDialog(this) == DialogResult.OK) { store.Relink(root.Path, folder.SelectedPath); UpdateWatchers(); Render(); } }, 92),
+                ("重新关联", () => { using var folder = new FolderBrowserDialog { Description = "选择这个媒体目录的新位置" }; if (folder.ShowDialog(this) == DialogResult.OK) { store.Relink(root.Path, folder.SelectedPath); UpdateWatchers(); Render(); RequestVideoFileCheck(force: true); } }, 92),
                 ("移除", () => { store.State.Roots.Remove(root); store.SaveState(); UpdateWatchers(); Render(); }, 64));
             var rootStatus = Row(root.Path, root.Paused ? "已暂停" : "", actions, 236, showDetail: true);
             if (!root.Paused) RefreshRootAvailability(root.Path, rootStatus);
         }
-        Row("重新扫描", "检查已添加目录中的新文件与变更。", ActionsFor(("开始扫描", () => { _ = ScanAll(); }, 108), ("取消扫描", CancelScans, 108)), 224);
+        Row("重新扫描", "检查新增、变更和已缺失的视频。", ActionsFor(("开始扫描", () => { _ = ScanAll(); }, 108), ("取消扫描", CancelScans, 108)), 224);
         Toggle("自动检查目录", "每 10 分钟增量检查一次。", store.State.PeriodicScan, value => store.State.PeriodicScan = value);
         Toggle("实时监听变化", "文件变化时更新播放器记录。", store.State.WatchFolders, value => { store.State.WatchFolders = value; UpdateWatchers(); });
 
@@ -164,7 +164,7 @@ public sealed partial class MainWindow
         restoringLibrary = true;
         try
         {
-            CancelPendingPlayback(); openingFiles?.Cancel(); CancelScans();
+            CancelPendingPlayback(); openingFiles?.Cancel(); CancelScans(); CancelVideoFileCheck();
             if (scanCompletion != null) await scanCompletion;
             if (shuttingDown) return;
             await Task.Run(() => store.ValidateBackup(dialog.FileName));
@@ -178,7 +178,7 @@ public sealed partial class MainWindow
             status.Text = "恢复完成；恢复前数据已自动保留在 Data 中。";
         }
         catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!shuttingDown) status.Text = "恢复失败：" + error.Message; }
-        finally { restoreWork = null; restoringLibrary = false; if (!shuttingDown && !IsDisposed) { main.Enabled = nav.Enabled = nowRail.Enabled = playerBar.Enabled = true; timer.Start(); } }
+        finally { restoreWork = null; restoringLibrary = false; if (!shuttingDown && !IsDisposed) { main.Enabled = nav.Enabled = nowRail.Enabled = playerBar.Enabled = true; timer.Start(); RequestVideoFileCheck(force: true); } }
     }
     TextBox SettingsTextInput(string value) => new() { Text = value, BorderStyle = BorderStyle.FixedSingle, BackColor = UiTheme.Elevated, ForeColor = UiTheme.Ink, Font = Font };
     void SetAppearance(string value)

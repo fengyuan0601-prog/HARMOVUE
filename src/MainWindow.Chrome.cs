@@ -30,6 +30,7 @@ public sealed partial class MainWindow
         page = destination; group = "全部"; selectedList = null;
         if (destination == "视频库") RequestGpuWarmup();
         Render();
+        if (destination is "视频库" or "收藏" or "首页") RequestVideoFileCheck();
     }
     void ResumeSession(string kind, bool showPage = false) => _ = ResumeWithFeedback(kind, showPage: showPage);
     Label Caption(string text, float size = 10, Color? color = null, bool bold = false) => new GlassLabel()

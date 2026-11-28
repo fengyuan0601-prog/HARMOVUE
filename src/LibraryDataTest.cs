@@ -80,6 +80,7 @@ static class LibraryDataTest
             Check(named.SchemaVersion == 2, "database path containing semicolon handled as literal path");
         using (var unlocked = new FileStream(Path.Combine(data, "complete.db"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Check(unlocked.Length > 0, "exported/restored backup released for exclusive access");
+        LyricsVideoLibraryTest.Run(data, Check);
         results.Add("Data/file-service checks only; no GUI, physical audio or picture claim.");
         File.WriteAllLines(Path.Combine(data, "library-data-test.txt"), results);
     }

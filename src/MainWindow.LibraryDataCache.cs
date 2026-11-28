@@ -13,7 +13,7 @@ public sealed partial class MainWindow
     {
         int revision = store.Revision;
         if (revision == librarySnapshotRevision) return librarySnapshot;
-        librarySnapshot = store.Media; librarySnapshotRevision = revision;
+        librarySnapshot = store.BrowsableMedia(); librarySnapshotRevision = revision;
         sortedMusic = []; sortedVideo = []; sortedMusicReady = sortedVideoReady = false;
         musicFilterOptions = videoFilterOptions = null;
         return librarySnapshot;

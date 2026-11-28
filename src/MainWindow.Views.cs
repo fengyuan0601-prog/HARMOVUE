@@ -46,7 +46,7 @@ public sealed partial class MainWindow
     }
     void BuildHomeDashboard()
     {
-        var stack = PageStack(); var media = store.Media;
+        var stack = PageStack(); var media = LibrarySnapshot();
         int musicCount = media.Count(m => m.Kind == "music"), videoCount = media.Count(m => m.Kind == "video");
         if (media.Count == 0)
         {
@@ -145,10 +145,13 @@ public sealed partial class MainWindow
         var artist = Caption(media.Artist.Length > 0 ? media.Artist : "未知歌手", 10, UiTheme.Muted); artist.TextAlign = ContentAlignment.MiddleCenter;
         lyrics = Caption("", 12, UiTheme.Muted); lyrics.TextAlign = ContentAlignment.MiddleCenter;
         var currentLyrics = lyrics;
+        var lyricsButton = (UiButton)Button("歌词", () => ShowLyrics(media), 76, 32);
+        lyricsButton.AccessibleName = "歌词";
+        lyricsButton.Style = UiButtonStyle.Quiet;
         UiButton? options = null;
         options = IconButton("更多播放选项", UiTheme.More, () => ShowMusicOptions(options!, media));
         cover.ContextMenuStrip = Menu(media);
-        host.Controls.AddRange([cover, title, artist, currentLyrics, options]);
+        host.Controls.AddRange([cover, title, artist, currentLyrics, lyricsButton, options]);
         void FitFocus()
         {
             if (host.IsDisposed || (dpiReady && !dpiScaled.Contains(host))) return;
@@ -163,6 +166,7 @@ public sealed partial class MainWindow
             title.SetBounds(left, textTop, textWidth, P(36));
             artist.SetBounds(left, textTop + P(39), textWidth, P(24));
             currentLyrics.SetBounds(left, textTop + P(83), textWidth, P(40));
+            lyricsButton.SetBounds(host.ClientSize.Width - P(116), P(4), P(76), P(32));
             options.SetBounds(host.ClientSize.Width - P(36), P(4), P(32), P(32));
         }
         host.Resize += (_, _) => FitFocus();
@@ -181,24 +185,10 @@ public sealed partial class MainWindow
         Item("选择音轨…", () => ChooseTrack("audio", "aid"));
         Item("定时停止…", SetStopTimer);
         menu.Items.Add(new ToolStripSeparator());
-        Item("查看本地歌词…", () => ShowLocalLyrics(media));
+        Item("歌词…", () => ShowLyrics(media));
         Item("查看完整播放队列", () => Navigate("播放队列"));
         UiMenus.DisposeAfterClose(menu, this);
         menu.Show(anchor, new Point(0, anchor.Height));
     }
 
-    void ShowLocalLyrics(Media media)
-    {
-        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        using var dialog = new Form { Text = media.Title + " · 本地歌词", Icon = Brand.AppIcon(), AutoScaleMode = AutoScaleMode.None, Size = new Size((int)(560 * dpiFactor), (int)(500 * dpiFactor)), StartPosition = FormStartPosition.CenterParent, BackColor = UiTheme.Background, ForeColor = UiTheme.Ink, Font = Font };
-        var text = new RichTextBox { Dock = DockStyle.Fill, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = UiTheme.Background, ForeColor = UiTheme.Ink, Font = Font, DetectUrls = false, Text = "", Margin = Padding.Empty };
-        dialog.FormClosed += (_, _) => cancel.Cancel();
-        dialog.Shown += async (_, _) =>
-        {
-            try { var result = await LocalLyrics.ReadAsync(media.Path, cancel.Token); if (!text.IsDisposed && !cancel.IsCancellationRequested) text.Text = result.Text; }
-            catch (OperationCanceledException) { if (!text.IsDisposed) text.Text = "歌词暂时不可用"; }
-            catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!text.IsDisposed) text.Text = "歌词暂时不可用"; }
-        };
-        dialog.Padding = new Padding((int)(24 * dpiFactor)); dialog.Controls.Add(text); dialog.ShowDialog(this);
-    }
 }

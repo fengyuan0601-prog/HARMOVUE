@@ -100,6 +100,11 @@ public sealed class Media
     }
     public List<double> Bookmarks { get; set; } = [];
     public DateTime Added { get; set; } = DateTime.UtcNow;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool VideoFileMissing { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SavedLyrics? DownloadedLyrics { get; set; }
+    [JsonIgnore] public bool InLibrary => Kind != "video" || !VideoFileMissing;
     // Derived values are evaluated when needed, never while persisting a record.
     // In particular, saving playback progress must not probe every media drive.
     [JsonIgnore] public bool Online => !CueTrackMissing && File.Exists(Path) && (Cue.Length == 0 || File.Exists(Cue));
@@ -331,7 +336,7 @@ public sealed partial class Store : IDisposable
             SaveCore(changed.Where(ContainsRecord));
         }
     }
-    void SaveCore(IEnumerable<Media> records)
+    void SaveCore(IEnumerable<Media> records, bool includeState = true)
     {
         EnsureIndexes();
         var changed = new Dictionary<string, (string Key, string Json)>();
@@ -341,8 +346,8 @@ public sealed partial class Store : IDisposable
             if (!persisted.TryGetValue(m.Id, out var old) || old != json)
                 changed[m.Id] = (m.Key, json);
         }
-        string state = JsonSerializer.Serialize(State);
-        bool stateChanged = state != persistedState;
+        string? state = includeState ? JsonSerializer.Serialize(State) : null;
+        bool stateChanged = includeState && state != persistedState;
         if (changed.Count == 0 && !stateChanged) return;
         using var tx = db.BeginTransaction();
         using (var c = db.CreateCommand())
@@ -362,12 +367,12 @@ public sealed partial class Store : IDisposable
         {
             using var c = db.CreateCommand(); c.Transaction = tx;
             c.CommandText = "INSERT INTO state VALUES(1,$b) ON CONFLICT(id) DO UPDATE SET body=$b";
-            c.Parameters.AddWithValue("$b", state); c.ExecuteNonQuery();
+            c.Parameters.AddWithValue("$b", state!); c.ExecuteNonQuery();
         }
         tx.Commit();
         // Advance snapshots only after the complete transaction is durable.
         foreach (var entry in changed) persisted[entry.Key] = entry.Value.Json;
-        persistedState = state;
+        if (stateChanged) persistedState = state;
         foreach (string id in changed.Keys)
             if (byId.TryGetValue(id, out int row)) UpdateIndex(row);
         if (changed.Count > 0) Interlocked.Increment(ref revision);
@@ -545,8 +550,11 @@ public sealed partial class Store : IDisposable
     }
     public void Dispose()
     {
-        Save();
-        db.Dispose();
+        lock (gate)
+        {
+            SaveCore(items);
+            db.Dispose();
+        }
     }
 }
 public static class Scanner

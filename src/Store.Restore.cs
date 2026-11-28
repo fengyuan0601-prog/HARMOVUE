@@ -119,6 +119,7 @@ public sealed partial class Store
             || !Nonnegative(item.Duration) || !Nonnegative(item.Start) || item.End is double end && (!Nonnegative(end) || end <= item.Start)
             || !Nonnegative(item.Position) || !Nonnegative(item.WatchedSeconds) || !double.IsFinite(item.SubDelay) || !double.IsFinite(item.AudioDelay)
             || item.Rate < 0 || item.Bits < 0 || item.Channels < 0 || item.Width < 0 || item.Height < 0 || item.Size < 0
+            || item.DownloadedLyrics is { } lyrics && (item.Kind != "music" || !lyrics.IsValid())
             || item.ExternalSubtitles == null || item.ExternalSubtitles.Any(path => !ValidPath(path))
             || item.Bookmarks == null || item.Bookmarks.Any(value => !Nonnegative(value)))
             throw new InvalidDataException("备份的媒体记录不完整或数值无效。");

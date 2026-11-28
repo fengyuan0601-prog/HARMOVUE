@@ -49,8 +49,8 @@ public sealed partial class MainWindow
         void Open(string path) => Try(() => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true }));
         var licenses = new UiButton { Text = "开源许可", AccessibleName = "查看开源许可", Style = UiButtonStyle.Quiet };
         licenses.Click += (_, _) => Open(Path.Combine(AppContext.BaseDirectory, "OPEN_SOURCE.html"));
-        var sources = new UiButton { Text = "获取源码", AccessibleName = "获取对应源码", Style = UiButtonStyle.Quiet };
-        sources.Click += (_, _) => Open("https://github.com/fengyuan0601-prog/HARMOVUE/releases/tag/v1.0.5");
+        var sources = new UiButton { Text = "源码仓库", AccessibleName = "打开 HARMOVUE 源码仓库", Style = UiButtonStyle.Quiet };
+        sources.Click += (_, _) => Open("https://github.com/fengyuan0601-prog/HARMOVUE");
         actions.Add(licenses, 120); actions.Add(sources, 120);
         var image = new PictureBox { Image = logo, Dock = DockStyle.Top, Height = (int)(60 * dpiFactor), SizeMode = PictureBoxSizeMode.Zoom, BackColor = UiTheme.Surface };
         dialog.Body.Controls.Add(details); dialog.Body.Controls.Add(actions); dialog.Body.Controls.Add(image);
@@ -74,7 +74,7 @@ public sealed partial class MainWindow
             if (!path.Equals(boundary, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(parent) && parent != path) Ensure(parent, boundary).Nodes.Add(node); else tree.Nodes.Add(node);
             return node;
         }
-        foreach (string folder in store.Media.Where(m => m.Kind == kind).Select(m => m.Folder).Distinct().OrderBy(Scanner.Natural))
+        foreach (string folder in LibrarySnapshot().Where(m => m.Kind == kind).Select(m => m.Folder).Distinct().OrderBy(Scanner.Natural))
         {
             string boundary = store.State.Roots.Select(r => r.Path.TrimEnd(Path.DirectorySeparatorChar)).Where(p => folder.Equals(p, StringComparison.OrdinalIgnoreCase) || folder.StartsWith(p + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)).OrderByDescending(p => p.Length).FirstOrDefault() ?? folder;
             Ensure(folder, boundary);
