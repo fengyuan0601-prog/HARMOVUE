@@ -183,10 +183,10 @@ public sealed partial class MainWindow
 
     void AdjustLyricsTiming(Form owner, Media media)
     {
-        using var dialog = new SettingsDialog("歌词校准", "负数提前，正数延后，单位毫秒。", new Size(420, 218), dpiFactor, Font, "应用");
+        using var dialog = new SettingsDialog("歌词校准", "负数提前，正数延后，单位毫秒。", new Size(420, 248), dpiFactor, Font, "应用");
         var time = new NumericUpDown
         {
-            Width = (int)(160 * dpiFactor), Dock = DockStyle.Top,
+            Width = (int)(160 * dpiFactor),
             Minimum = -SavedLyrics.MaximumAdjustmentMilliseconds, Maximum = SavedLyrics.MaximumAdjustmentMilliseconds, Increment = 100,
             Value = Math.Clamp(media.LyricsDelayMilliseconds, -SavedLyrics.MaximumAdjustmentMilliseconds, SavedLyrics.MaximumAdjustmentMilliseconds),
             BackColor = UiTheme.Elevated, ForeColor = UiTheme.Ink, AccessibleName = "歌词偏移（毫秒）"
