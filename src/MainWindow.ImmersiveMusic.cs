@@ -55,15 +55,15 @@ public sealed partial class MainWindow
             int usable = Math.Max(1, w - 2 * margin);
             bool wide = usable >= P(820);
             int coverColumn = wide ? usable * 43 / 100 : usable;
-            int edge = Math.Max(1, Math.Min(Math.Min(coverColumn, P(wide ? 380 : 220)), wide ? h - P(160) : (h - top) * 37 / 100));
+            int edge = Math.Max(1, Math.Min(Math.Min(coverColumn, P(wide ? 380 : 220)), wide ? h - P(160) : (h - top) * 37 / 100 - P(12)));
             if (wide) top = Math.Max(top, (h - edge - P(100)) / 2);
             cover.SetBounds(left + (coverColumn - edge) / 2, top, edge, edge);
             title.TextAlign = artist.TextAlign = ContentAlignment.MiddleCenter;
-            title.SetBounds(left, top + edge + P(10), coverColumn, P(39));
+            title.SetBounds(left, top + edge + P(wide ? 10 : 22), coverColumn, P(39));
             artist.SetBounds(left, title.Bottom, coverColumn, P(24));
             host.SetSpectrumArea(wide
                 ? new Rectangle(cover.Left, artist.Bottom + P(6), edge, Math.Min(P(28), Math.Max(0, h - artist.Bottom - P(12))))
-                : new Rectangle(Math.Max(margin, cover.Left - P(40)), cover.Top, P(26), edge));
+                : new Rectangle(cover.Left, cover.Bottom + P(4), edge, P(12)));
             int lyricLeft = wide ? left + coverColumn + P(24) : left;
             int lyricTop = wide ? P(52) : artist.Bottom + P(10);
             int lyricWidth = Math.Max(1, w - margin - lyricLeft);

@@ -227,6 +227,21 @@ sealed class DesktopLyricsWindow : Form
         };
         bar.Controls.AddRange([closeButton, lockButton]);
         Controls.Add(text); Controls.Add(bar);
+        void FitOverlay()
+        {
+            int P(int value) => (int)(value * DeviceDpi / 96f);
+            bar.Height = P(31);
+            lockButton.Size = closeButton.Size = new Size(P(64), P(29));
+            text.Padding = new Padding(P(14), P(4), P(14), P(4));
+            if (Width <= 1 || Height <= 1) return;
+            using var corners = UiTheme.Round(new RectangleF(0, 0, Width, Height), P(13));
+            var previous = Region;
+            Region = new Region(corners);
+            previous?.Dispose();
+        }
+        HandleCreated += (_, _) => FitOverlay();
+        Resize += (_, _) => FitOverlay();
+        DpiChanged += (_, _) => FitOverlay();
         foreach (Control handle in new Control[] { text, bar })
         {
             handle.MouseDown += (_, e) => { if (locked || e.Button != MouseButtons.Left) return; drag = Cursor.Position; origin = Location; handle.Capture = true; };
