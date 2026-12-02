@@ -203,8 +203,6 @@ sealed class DesktopLyricsWindow : Form
     readonly UiButton lockButton, closeButton;
     readonly Action<Rectangle> moved;
     bool locked;
-    Point? drag;
-    Point origin;
 
     public DesktopLyricsWindow(Action toggleLock, Action close, Action<Rectangle> save)
     {
@@ -214,9 +212,8 @@ sealed class DesktopLyricsWindow : Form
         StartPosition = FormStartPosition.Manual; AutoScaleMode = AutoScaleMode.Dpi;
         Size = new Size(560, 104); MinimumSize = new Size(280, 80);
         Opacity = .95; BackColor = UiTheme.Surface;
-        text = new Label { TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill, Padding = new Padding(14, 3, 14, 3),
+        text = new DragCaption { TextAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Fill, Padding = new Padding(14, 3, 14, 3),
             Font = new Font("Microsoft YaHei UI", 14), AutoEllipsis = true, AccessibleName = "桌面当前歌词" };
-        var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
         lockButton = new UiButton { Text = "锁定", Style = UiButtonStyle.Quiet, AccessibleName = "锁定并开启鼠标穿透", Size = new Size(60, 26), Margin = Padding.Empty };
         closeButton = new UiButton { Text = "关闭", Style = UiButtonStyle.Quiet, AccessibleName = "关闭桌面歌词", Size = new Size(60, 26), Margin = Padding.Empty };
         lockButton.Click += (_, _) => toggleLock(); closeButton.Click += (_, _) => close();
@@ -225,14 +222,14 @@ sealed class DesktopLyricsWindow : Form
             e.Cancel = true;
             BeginInvoke(close);
         };
-        bar.Controls.AddRange([closeButton, lockButton]);
-        Controls.Add(text); Controls.Add(bar);
+        Controls.AddRange([text, lockButton, closeButton]);
+        lockButton.BringToFront(); closeButton.BringToFront();
         void FitOverlay()
         {
             int P(int value) => (int)(value * DeviceDpi / 96f);
-            bar.Height = P(31);
-            lockButton.Size = closeButton.Size = new Size(P(64), P(29));
-            text.Padding = new Padding(P(14), P(4), P(14), P(4));
+            closeButton.SetBounds(Math.Max(0, ClientSize.Width - P(66)), P(2), P(64), P(29));
+            lockButton.SetBounds(Math.Max(0, ClientSize.Width - P(130)), P(2), P(64), P(29));
+            text.Padding = new Padding(P(14), P(locked ? 4 : 29), P(14), P(4));
             if (Width <= 1 || Height <= 1) return;
             using var corners = UiTheme.Round(new RectangleF(0, 0, Width, Height), P(13));
             var previous = Region;
@@ -242,14 +239,23 @@ sealed class DesktopLyricsWindow : Form
         HandleCreated += (_, _) => FitOverlay();
         Resize += (_, _) => FitOverlay();
         DpiChanged += (_, _) => FitOverlay();
-        foreach (Control handle in new Control[] { text, bar })
-        {
-            handle.MouseDown += (_, e) => { if (locked || e.Button != MouseButtons.Left) return; drag = Cursor.Position; origin = Location; handle.Capture = true; };
-            handle.MouseMove += (_, _) => { if (drag is { } start) { Point now = Cursor.Position; Location = new Point(origin.X + now.X - start.X, origin.Y + now.Y - start.Y); } };
-            handle.MouseUp += (_, _) => { if (drag is null) return; drag = null; handle.Capture = false; moved(Bounds); };
-            handle.MouseCaptureChanged += (_, _) => { if (!handle.Capture && drag is not null) { drag = null; moved(Bounds); } };
-        }
         Disposed += (_, _) => text.Font.Dispose();
+    }
+    // Let Windows perform the non-client drag, including crossing monitors
+    // with different DPI. The two action buttons retain their own input.
+    sealed class DragCaption : Label
+    {
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == 0x84) { message.Result = -1; return; } // HTTRANSPARENT to the form
+            base.WndProc(ref message);
+        }
+    }
+    protected override void WndProc(ref Message message)
+    {
+        if (!locked && message.Msg == 0x84) { message.Result = 2; return; } // HTCAPTION
+        base.WndProc(ref message);
+        if (!locked && message.Msg == 0x0232) moved(Bounds); // WM_EXITSIZEMOVE
     }
     protected override bool ShowWithoutActivation => true;
     protected override CreateParams CreateParams
@@ -260,7 +266,7 @@ sealed class DesktopLyricsWindow : Form
     {
         if (locked == value) return;
         locked = value;
-        lockButton.Parent!.Visible = !locked;
+        lockButton.Visible = closeButton.Visible = !locked;
         if (IsHandleCreated) RecreateHandle();
     }
     public void SetLine(string line)
