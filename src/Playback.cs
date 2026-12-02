@@ -236,6 +236,7 @@ public sealed partial class Playback : IDisposable
     readonly Dictionary<long, int> nativeOccurrences = [];
     Mpv.CueLoadGuard? cueGuard;
     readonly HashSet<Media> checkpointRecords = [];
+    bool checkpointStorageFull;
     readonly List<IDisposable> subtitleLeases = [];
     void ReleaseSubtitleLeases() { foreach (var lease in subtitleLeases) lease.Dispose(); subtitleLeases.Clear(); }
     // A native subtitle/audio-track refresh can enqueue its own demux seek.
@@ -775,9 +776,20 @@ public sealed partial class Playback : IDisposable
     void SaveCheckpoint()
     {
         if (Current != null) checkpointRecords.Add(Current);
-        store.SavePlaybackBatch(checkpointRecords);
-        // If persistence fails, retain the set so a later checkpoint can retry.
-        checkpointRecords.Clear();
+        try
+        {
+            store.SavePlaybackBatch(checkpointRecords);
+            checkpointRecords.Clear();
+            checkpointStorageFull = false;
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException error) when (error.SqliteErrorCode == 13)
+        {
+            // Keep the latest checkpoints in memory, including positions
+            // from earlier tracks, until a later save finds room again.
+            if (checkpointStorageFull) return;
+            checkpointStorageFull = true;
+            Failed?.Invoke("存储空间不足，播放进度暂未保存。释放空间后将重试。");
+        }
     }
     public void Clear()
     {

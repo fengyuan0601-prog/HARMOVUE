@@ -142,12 +142,12 @@ public sealed partial class MainWindow
         nav.Width = P(96);
         toolbar.Height = P(104);
         LayoutNavigation();
-        LayoutQueueDrawer();
         bool searching = searchExpanded || search.Text.Length > 0 || main.ClientSize.Width >= P(760);
         search.Visible = searching;
         searchShell.Width = P(searching ? main.ClientSize.Width < P(640) ? 170 : 228 : 44);
         playerBar.Floating = !immersiveVideo;
         if (!immersiveVideo) playerBar.Height = P(88);
+        LayoutQueueDrawer();
         LayoutHeader(); LayoutPlayerBar();
     }
     void ShowAddMediaMenu()

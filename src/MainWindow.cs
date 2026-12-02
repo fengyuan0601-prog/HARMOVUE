@@ -299,7 +299,13 @@ public sealed partial class MainWindow : Form
         {
             a();
         }
-        catch (Exception e) { status.Text = e.Message;messageUntil=DateTime.Now.AddSeconds(8);if(lastError!=e.ToString()){lastError=e.ToString();Diagnostics.Log(store.DirectoryPath,e);} }
+        catch (Exception e)
+        {
+            status.Text = e is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 13 }
+                ? "存储空间不足，操作未保存。释放空间后请重试。" : e.Message;
+            messageUntil = DateTime.Now.AddSeconds(8);
+            if (lastError != e.ToString()) { lastError = e.ToString(); Diagnostics.Log(store.DirectoryPath, e); }
+        }
     }
     void Title(string title, string sub)
     {
@@ -395,7 +401,7 @@ public sealed partial class MainWindow : Form
                 }
         }
         }
-        finally { content.ResumeLayout(); }
+        finally { using (UiPerformance.Measure("render_resume_layout", page)) content.ResumeLayout(); }
         using (UiPerformance.Measure("render_chrome", page)) { UpdateNowRail(); LayoutChrome(); }
         using (UiPerformance.Measure("render_arrange", page)) layoutAlbumShelf?.Invoke();
         SyncVideoPresentation();

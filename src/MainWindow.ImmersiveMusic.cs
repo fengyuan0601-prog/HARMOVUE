@@ -86,6 +86,9 @@ public sealed partial class MainWindow
             int lyricLeft = wide ? left + coverColumn + P(24) : left;
             int lyricTop = wide ? P(52) : artist.Bottom + P(10);
             int lyricWidth = Math.Max(1, w - margin - lyricLeft);
+            int rainBottom = wide ? Math.Max(1, h - P(15)) : Math.Max(1, lyricTop);
+            int rainTop = Math.Min(rainBottom, P(50));
+            host.SetRainArea(new Rectangle(left, rainTop, coverColumn, rainBottom - rainTop));
             lyrics.SetBounds(lyricLeft, lyricTop, lyricWidth, Math.Max(1, h - lyricTop - P(20)));
             more.SetBounds(w - margin - P(34), P(8), P(34), P(34));
             effects.SetBounds(more.Left - P(40), P(8), P(34), P(34));

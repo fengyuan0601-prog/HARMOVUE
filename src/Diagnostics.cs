@@ -69,10 +69,15 @@ static class Diagnostics
 
     public static void Log(string data, Exception e)
     {
-        Directory.CreateDirectory(data);
-        string file = Path.Combine(data, "error.log"), old = Path.Combine(data, "error.previous.log");
-        if (File.Exists(file) && new FileInfo(file).Length > 1024 * 1024)
-            File.Move(file, old, true);
-        File.AppendAllText(file, DateTime.UtcNow.ToString("O") + " " + e + Environment.NewLine);
+        try
+        {
+            Directory.CreateDirectory(data);
+            string file = Path.Combine(data, "error.log"), old = Path.Combine(data, "error.previous.log");
+            if (File.Exists(file) && new FileInfo(file).Length > 1024 * 1024)
+                File.Move(file, old, true);
+            File.AppendAllText(file, DateTime.UtcNow.ToString("O") + " " + e + Environment.NewLine);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 }

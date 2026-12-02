@@ -23,7 +23,7 @@ static class Program
             Application.ThreadException += (_, eventArgs) =>
             {
                 Diagnostics.Log(data, eventArgs.Exception);
-                MessageBox.Show("操作遇到错误。详细信息已记录，可重试或重新启动 HARMOVUE。", "HARMOVUE");
+                MessageBox.Show("操作遇到错误。可重试或重新启动 HARMOVUE。", "HARMOVUE");
             };
             AppDomain.CurrentDomain.UnhandledException += (_, eventArgs) =>
             {

@@ -70,16 +70,15 @@ public sealed partial class MainWindow
     {
         bool show = (queueDrawerOpen || queueAnimating) && !immersiveVideo && !full;
         queueShortcut.Selected = queueDrawerOpen;
+        int width = Math.Min((int)(300 * (dpiReady ? dpiFactor : 1)), Math.Max(1, ClientSize.Width - nav.Width));
+        int top = Math.Min(toolbar.Height, Math.Max(0, ClientSize.Height - 1));
+        int height = Math.Max(1, ClientSize.Height - playerBar.Height - top);
+        nowRail.SetBounds(ClientSize.Width - width, top, width, height);
         if (!show)
         {
             if (nowRail.Visible) nowRail.Hide();
-            return;
         }
-
-        int width = Math.Min((int)(300 * (dpiReady ? dpiFactor : 1)), Math.Max(1, ClientSize.Width - nav.Width));
-        int height = Math.Max(1, ClientSize.Height - playerBar.Height);
-        nowRail.SetBounds(ClientSize.Width - width, 0, width, height);
-        if (!nowRail.Visible)
+        else if (!nowRail.Visible)
         {
             nowRail.BringToFront();
             nowRail.Show();

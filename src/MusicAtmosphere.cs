@@ -10,7 +10,7 @@ sealed class MusicAtmosphere : GlassCanvas
     readonly System.Windows.Forms.Timer frames = new() { Interval = 42 };
     readonly (float X, float Y, float Speed, float Length)[] drops;
     ProcessSpectrum? spectrum;
-    Rectangle spectrumArea;
+    Rectangle spectrumArea, rainArea;
     Color tone;
     bool clean, running, requestedSpectrum;
     long spectrumRetryAt, renderRetryAt;
@@ -36,27 +36,23 @@ sealed class MusicAtmosphere : GlassCanvas
                 spectrumRetryAt = Environment.TickCount64 + 3000;
                 StopSpectrum();
             }
-            float previous = phase;
-            phase = phase >= 2000 ? 0 : phase + .012f;
-            if (rain == 0) { Invalidate(spectrumArea); return; }
-
-            using var dirty = new Region();
-            dirty.MakeEmpty();
-            if (spectrum != null) dirty.Union(spectrumArea);
-            for (int i = 0; i < rain * 28; i++)
+            if (rain > 0 && !rainArea.IsEmpty)
             {
-                var drop = drops[i];
-                float x = drop.X * Width;
-                dirty.Union(RainBounds(x, DropY(drop.Y, drop.Speed, previous), drop.Length));
-                dirty.Union(RainBounds(x, DropY(drop.Y, drop.Speed, phase), drop.Length));
+                phase = phase >= 2000 ? 0 : phase + frames.Interval * .00024f;
+                Invalidate(rainArea);
             }
-            Invalidate(dirty);
+            if (spectrum != null && !spectrumArea.IsEmpty) Invalidate(spectrumArea);
         };
     }
 
-    float DropY(float start, float speed, float offset) => (start + offset * speed) % 1f * Height;
-    static Rectangle RainBounds(float x, float y, float length) =>
-        Rectangle.Ceiling(new RectangleF(x - 4, y - 2, 7, length + 4));
+    public void SetRainArea(Rectangle area)
+    {
+        if (area == rainArea) return;
+        var previous = rainArea;
+        rainArea = area;
+        if (!previous.IsEmpty) Invalidate(previous);
+        if (!area.IsEmpty) Invalidate(area);
+    }
 
     public void SetSpectrumArea(Rectangle area)
     {
@@ -107,6 +103,10 @@ sealed class MusicAtmosphere : GlassCanvas
             if (showSpectrum && SpectrumAvailable && spectrum is null && retiringSpectrum is not { IsCompleted: false }
                 && Environment.TickCount64 >= spectrumRetryAt)
                 spectrum = new ProcessSpectrum();
+            // Rain remains ambient. Limit how often its surface repaints
+            // while retaining a faster cadence for spectrum-only playback.
+            int interval = rain > 0 ? 66 : 42;
+            if (frames.Interval != interval) frames.Interval = interval;
             if ((rain > 0 || spectrum != null) && !frames.Enabled) frames.Start();
             if (rain == 0 && spectrum == null) frames.Stop();
         }
@@ -136,15 +136,15 @@ sealed class MusicAtmosphere : GlassCanvas
         if (!running || renderFailures >= 3 || Environment.TickCount64 < renderRetryAt) return;
         try
         {
-            if (rain > 0)
+            if (rain > 0 && e.ClipRectangle.IntersectsWith(rainArea))
             {
                 using var streak = new Pen(Color.FromArgb(23 + rain * 3, UiTheme.Ink));
                 for (int i = 0; i < rain * 28; i++)
                 {
                     var drop = drops[i];
-                    float x = drop.X * Width, y = DropY(drop.Y, drop.Speed, phase);
-                    if (!e.ClipRectangle.IntersectsWith(RainBounds(x, y, drop.Length))) continue;
-                    e.Graphics.DrawLine(streak, x, y, x - 1.5f, y + drop.Length);
+                    float x = rainArea.Left + 2 + drop.X * Math.Max(0, rainArea.Width - 2);
+                    float y = rainArea.Top + (drop.Y + phase * drop.Speed) % 1f * rainArea.Height;
+                    e.Graphics.DrawLine(streak, x, y, x - 1.5f, Math.Min(y + drop.Length, rainArea.Bottom - 1));
                 }
             }
             if (spectrum is { } source && spectrumArea.Width > 0 && spectrumArea.Height > 0)

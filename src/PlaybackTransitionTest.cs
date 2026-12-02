@@ -137,6 +137,36 @@ static class PlaybackTransitionTest
         player.Toggle();
         Check(Until(() => player.Engine.Get("path") == broken && player.Engine.Number("time-pos") > .1) && player.Error.Length == 0,
             "explicit play after restoring the media retries and really decodes it");
+        int storageWarnings = 0;
+        player.Failed += message => { if (message.StartsWith("存储空间不足", StringComparison.Ordinal)) storageWarnings++; };
+        // Constrain the actual writer connection. SQLite raises SQLITE_FULL
+        // without filling the user's drive or altering their database.
+        var field = typeof(Store).GetField("db", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var connection = (Microsoft.Data.Sqlite.SqliteConnection)field.GetValue(store)!;
+        using var quota = connection.CreateCommand();
+        quota.CommandText = "PRAGMA page_count";
+        var currentPages = Convert.ToInt32(quota.ExecuteScalar());
+        quota.CommandText = $"PRAGMA max_page_count={currentPages}";
+        quota.ExecuteScalar();
+        string previousTitle = bad.Title;
+        bad.Title = new string('x', 1024 * 1024);
+        player.SavePosition();
+        player.SavePosition();
+        Check(storageWarnings == 1 && player.Current?.Id == bad.Id && !player.Paused,
+            "SQLite full leaves playback running and reports unsaved progress once");
+        quota.CommandText = "PRAGMA max_page_count=1073741823";
+        quota.ExecuteScalar();
+        player.SavePosition();
+        quota.CommandText = "SELECT length(json_extract(body, '$.Title')) FROM media WHERE id=$id";
+        quota.Parameters.AddWithValue("$id", bad.Id);
+        Check(Convert.ToInt32(quota.ExecuteScalar()) == bad.Title.Length,
+            "playback checkpoint automatically retries after SQLite can allocate pages");
+        bad.Title = previousTitle;
+        player.SavePosition();
+        string blockedLogDirectory = Path.Combine(fixture, "no-log-directory");
+        File.WriteAllText(blockedLogDirectory, "isolated fixture");
+        Diagnostics.Log(blockedLogDirectory, new IOException("test diagnostics unavailable"));
+        Check(File.ReadAllText(blockedLogDirectory) == "isolated fixture", "failed diagnostic writes do not interfere with the original operation");
         results.Add("Actual production service/libmpv file decode and EOF events with null output. Not GUI, physical sound, subtitle sync or device recovery proof.");
         File.WriteAllLines(Path.Combine(data, "playback-transitions.txt"), results);
     }
