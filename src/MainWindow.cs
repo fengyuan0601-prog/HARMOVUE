@@ -324,9 +324,15 @@ public sealed partial class MainWindow : Form
         LayoutHeader();
         if (pageHeading.Text != previousTitle && dpiReady) AnimateHeading();
     }
+    static GlassFlowPanel CreateActionsSurface() => new()
+    {
+        Dock = DockStyle.Top, Height = 54, MinimumSize = new Size(0, 54), AutoSize = true,
+        AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, AutoScroll = false, Margin = Padding.Empty
+    };
+
     FlowLayoutPanel Actions()
     {
-        var actions = new GlassFlowPanel { Dock = DockStyle.Top, Height = 54, MinimumSize = new Size(0, 54), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, AutoScroll = false, Margin = Padding.Empty };
+        var actions = CreateActionsSurface();
         content.Controls.Add(actions); actions.BringToFront(); return actions;
     }
     void Render()

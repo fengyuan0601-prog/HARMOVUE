@@ -114,7 +114,18 @@ public sealed partial class MainWindow
                 }
                 finally { cached.UpdatingFilter = false; }
             }
-            if (panel.Parent != content) content.Controls.Add(panel);
+            if (panel.Parent != content)
+            {
+                // Size detached controls before WinForms creates their HWNDs.
+                // Scaling an already-visible toolbar runs native layout for
+                // each child and for the layered combo box.
+                if (dpiReady && !dpiScaled.Contains(panel))
+                {
+                    panel.Scale(new SizeF(dpiFactor, dpiFactor));
+                    MarkScaled(panel);
+                }
+                content.Controls.Add(panel);
+            }
             panel.Visible = true;
             panel.BringToFront();
         }
@@ -124,7 +135,7 @@ public sealed partial class MainWindow
 
     LibraryActionsCache CreateLibraryActions(bool music)
     {
-        var panel = Actions();
+        var panel = CreateActionsSurface();
         panel.Font = Font;
         panel.SuspendLayout();
         var tabs = new List<UiButton>();
