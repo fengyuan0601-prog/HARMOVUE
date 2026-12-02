@@ -16,7 +16,7 @@ public sealed partial class MainWindow
     string? footerMediaId;
     readonly Label pageHeading = new GlassLabel() { AutoEllipsis = true };
     readonly Label pageDescription = new GlassLabel() { AutoEllipsis = true, ForeColor = UiTheme.Muted };
-    UiButton addMediaButton = null!, shuffleButton = null!, repeatButton = null!, transportMore = null!;
+    UiButton addMediaButton = null!, shuffleButton = null!, repeatButton = null!, transportMore = null!, lyricsShortcut = null!;
     int openPlaybackMenus;
     bool searchExpanded;
 
@@ -98,7 +98,8 @@ public sealed partial class MainWindow
         repeatButton = IconButton("循环模式", "\uE8EE", () => { store.State.Repeat = store.State.Repeat switch { "off" => "all", "all" => "one", _ => "off" }; player.ApplyRepeatPolicy(); store.SaveState(); UpdatePlayerChrome(); });
         volumeShortcut = IconButton("音量与输出设备", UiTheme.Volume, ShowVolumeMenu);
         transportMore = IconButton("更多播放选项", UiTheme.More, ShowMusicPlaybackMenu);
-        playerBar.Controls.AddRange([footerCover, now, footerSubtitle, transportPrevious, transportPlay, transportNext, seek, clock, volume, queueShortcut, volumeShortcut, footerOutput, shuffleButton, repeatButton, transportMore]);
+        lyricsShortcut = IconButton("正在播放与歌词", UiTheme.Music, () => Navigate("正在播放"));
+        playerBar.Controls.AddRange([footerCover, now, footerSubtitle, transportPrevious, transportPlay, transportNext, seek, clock, volume, queueShortcut, volumeShortcut, footerOutput, shuffleButton, repeatButton, transportMore, lyricsShortcut]);
         playerBar.Resize += (_, _) => LayoutPlayerBar();
         volume.Value = store.State.Volume;
         volume.ValueChanged += (_, _) => Try(() => { store.State.Volume = volume.Value; player.SetEngineOption("volume", volume.Value); });
@@ -177,7 +178,9 @@ public sealed partial class MainWindow
             transportPrevious.SetBounds(middle - P(68), P(30), P(34), P(34));
             transportNext.SetBounds(middle + P(34), P(30), P(34), P(34));
             seek.SetBounds(P(40), P(12), w - P(80), P(12));
-            clock.SetBounds(w - P(250), P(35), P(108), P(22));
+            clock.SetBounds(w - P(290), P(35), P(102), P(22));
+            lyricsShortcut.SetBounds(w - P(179), P(30), P(32), P(34));
+            lyricsShortcut.Visible = true;
             volumeShortcut.SetBounds(w - P(138), P(30), P(32), P(34));
             queueShortcut.SetBounds(w - P(96), P(30), P(32), P(34));
             transportMore.SetBounds(w - P(54), P(30), P(32), P(34));
@@ -185,7 +188,7 @@ public sealed partial class MainWindow
             transportMore.Visible = true;
             return;
         }
-        transportMore.Visible = false; volume.Visible = true;
+        transportMore.Visible = lyricsShortcut.Visible = false; volume.Visible = true;
         bool compact = w < P(1080); int center = w / 2;
         int cover = P(60), textLeft = P(26) + cover + P(16);
         footerCover.SetBounds(P(26), P(25), cover, cover);
@@ -226,7 +229,12 @@ public sealed partial class MainWindow
             })) { Checked = store.State.Repeat == value });
         }
         menu.Items.Add(repeat);
-        menu.Items.Add("正在播放与歌词", null, (_, _) => Navigate("正在播放"));
+        if (player.Current is { Kind: "music" } current)
+        {
+            menu.Items.Add("歌词搜索与校准…", null, (_, _) => ShowLyrics(current));
+            menu.Items.Add("打开或关闭桌面歌词", null, (_, _) => ToggleDesktopLyrics());
+            menu.Items.Add("迷你播放器", null, (_, _) => MiniWindow());
+        }
         menu.Items.Add("查看完整队列", null, (_, _) => Navigate("播放队列"));
         menu.Items.Add("继续听", null, (_, _) => ResumeSession("music"));
         menu.Items.Add("继续看", null, (_, _) => ResumeSession("video", true));
@@ -244,6 +252,8 @@ public sealed partial class MainWindow
             string glyph = player.Paused ? UiTheme.Play : UiTheme.Pause;
             if (transportPlay.Glyph != glyph) { transportPlay.Glyph = glyph; transportPlay.Invalidate(); }
             shuffleButton.Selected = store.State.Shuffle; repeatButton.Selected = store.State.Repeat != "off";
+            lyricsShortcut.Enabled = media?.Kind == "music";
+            lyricsShortcut.Selected = page == "正在播放" && media?.Kind == "music";
             tips.SetToolTip(repeatButton, "循环：" + (store.State.Repeat == "one" ? "单曲" : store.State.Repeat == "all" ? "列表" : "关闭"));
         }
         if (media?.Id != footerMediaId)

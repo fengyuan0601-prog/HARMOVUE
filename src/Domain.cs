@@ -161,6 +161,13 @@ public sealed class Root
 }
 public sealed class AppState
 {
+    public bool CleanMusicBackground { get; set; }
+    public bool MusicSpectrum { get; set; }
+    public int MusicRain { get; set; }
+    public bool DesktopLyrics { get; set; }
+    public bool DesktopLyricsLocked { get; set; }
+    public Rectangle? DesktopLyricsBounds { get; set; }
+    public Rectangle? MusicMiniBounds { get; set; }
     public List<Root> Roots { get; set; } = []; public List<MediaList> Lists { get; set; } = [];
     public Session Music { get; set; } = new(); public Session Video { get; set; } = new();
     public string Active { get; set; } = "music"; public bool RecordHistory { get; set; } = true;

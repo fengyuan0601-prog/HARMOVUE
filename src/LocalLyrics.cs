@@ -19,6 +19,17 @@ internal sealed record LyricsContent(string Text, List<(double Time, string Text
     public string Preview => Lines.Count == 0 ? Text : string.Join(Environment.NewLine, Lines.Select(line => line.Text));
     public double Timeline(double position, double trackStart, int delayMilliseconds = 0) =>
         (TrackRelative ? position : position + trackStart) - delayMilliseconds / 1000d;
+    public int FindLine(double time)
+    {
+        int low = 0, high = Lines.Count;
+        while (low < high)
+        {
+            int middle = low + (high - low) / 2;
+            if (Lines[middle].Time <= time) low = middle + 1;
+            else high = middle;
+        }
+        return low - 1;
+    }
 }
 
 internal static class LocalLyrics

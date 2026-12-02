@@ -24,12 +24,15 @@ public sealed partial class MainWindow
     void InitializeLibraryTools()
     {
         var menu = new ContextMenuStrip();
-        void RestoreWindow() { Show(); WindowState = FormWindowState.Normal; Activate(); tray.Visible = false; }
+        void RestoreWindow() { Show(); WindowState = FormWindowState.Normal; Activate(); tray.Visible = store.State.DesktopLyrics; }
         menu.Items.Add("打开 HARMOVUE", null, (_, _) => RestoreWindow());
         menu.Items.Add("播放 / 暂停", null, (_, _) => TogglePlayback());
+        menu.Items.Add("打开或关闭桌面歌词", null, (_, _) => ToggleDesktopLyrics());
+        menu.Items.Add("锁定或解锁桌面歌词", null, (_, _) => ToggleDesktopLyricsLock());
         menu.Items.Add("退出", null, (_, _) => { exitRequested = true; Close(); });
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => RestoreWindow();
+        InitializeDesktopMusic();
         UpdateWatchers();
         content.Resize += (_, _) => { if (!full && page == "正在播放" && player.Current?.Kind == "video" && stage.Parent == content) stage.Height = Math.Max((int)(150 * dpiFactor), content.Height - (int)(360 * dpiFactor)); };
     }

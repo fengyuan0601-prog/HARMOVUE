@@ -58,6 +58,7 @@ public sealed partial class MainWindow
             themeActions.Add(theme, 76);
         }
         Row("主题", "", themeActions, 160);
+        Toggle("桌面歌词", "锁定后可从任务栏托盘解锁或关闭。", store.State.DesktopLyrics, SetDesktopLyrics);
 
         Section("媒体库");
         Row("媒体目录", "只读取影音文件；暂停或移除目录不会删除原文件。", Action("添加目录", AddRoot));

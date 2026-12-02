@@ -139,40 +139,7 @@ public sealed partial class MainWindow
             var more = Button("播放选项", () => { }, 110, 36); more.Click += (_, _) => ShowVideoOptions(more); actions.Controls.Add(more);
             stage.Dock = DockStyle.Fill; content.Controls.Add(stage); stage.BringToFront(); return;
         }
-        var host = new GlassCanvas { Dock = DockStyle.Fill };
-        var cover = CoverBox(media, DockStyle.None, hideWhenMissing: true);
-        var title = Caption(media.Title, 18); title.TextAlign = ContentAlignment.MiddleCenter;
-        var artist = Caption(media.Artist.Length > 0 ? media.Artist : "未知歌手", 10, UiTheme.Muted); artist.TextAlign = ContentAlignment.MiddleCenter;
-        lyrics = Caption("", 12, UiTheme.Muted); lyrics.TextAlign = ContentAlignment.MiddleCenter;
-        var currentLyrics = lyrics;
-        var lyricsButton = (UiButton)Button("歌词", () => ShowLyrics(media), 76, 32);
-        lyricsButton.AccessibleName = "歌词";
-        lyricsButton.Style = UiButtonStyle.Quiet;
-        UiButton? options = null;
-        options = IconButton("更多播放选项", UiTheme.More, () => ShowMusicOptions(options!, media));
-        cover.ContextMenuStrip = Menu(media);
-        host.Controls.AddRange([cover, title, artist, currentLyrics, lyricsButton, options]);
-        void FitFocus()
-        {
-            if (host.IsDisposed || (dpiReady && !dpiScaled.Contains(host))) return;
-            float scale = dpiReady ? dpiFactor : 1; int P(float value) => (int)(value * scale);
-            int available = Math.Max(0, host.ClientSize.Height - P(32));
-            int edge = cover.Visible ? Math.Max(0, Math.Min(P(280), Math.Min(host.ClientSize.Width - P(72), available - P(142)))) : 0;
-            int textWidth = Math.Max(0, Math.Min(P(660), host.ClientSize.Width - P(40)));
-            int left = (host.ClientSize.Width - textWidth) / 2;
-            int top = Math.Max(P(12), (host.ClientSize.Height - edge - P(edge > 0 ? 142 : 118)) / 2);
-            cover.SetBounds((host.ClientSize.Width - edge) / 2, top, edge, edge);
-            int textTop = top + edge + P(edge > 0 ? 24 : 0);
-            title.SetBounds(left, textTop, textWidth, P(36));
-            artist.SetBounds(left, textTop + P(39), textWidth, P(24));
-            currentLyrics.SetBounds(left, textTop + P(83), textWidth, P(40));
-            lyricsButton.SetBounds(host.ClientSize.Width - P(116), P(4), P(76), P(32));
-            options.SetBounds(host.ClientSize.Width - P(36), P(4), P(32), P(32));
-        }
-        host.Resize += (_, _) => FitFocus();
-        cover.VisibleChanged += (_, _) => FitFocus();
-        if (IsHandleCreated) BeginInvoke((Action)FitFocus);
-        content.Controls.Add(host); host.BringToFront(); RefreshQueue(); ReadLyrics(media);
+        BuildImmersiveMusic(media);
     }
 
     void ShowMusicOptions(Control anchor, Media media)
@@ -180,6 +147,8 @@ public sealed partial class MainWindow
         var menu = new ContextMenuStrip { BackColor = UiTheme.Surface, ForeColor = UiTheme.Ink };
         void Item(string label, Action action) => menu.Items.Add(label, null, (_, _) => Try(action));
         Item("迷你播放器", MiniWindow);
+        Item(store.State.DesktopLyrics ? "关闭桌面歌词" : "显示桌面歌词", ToggleDesktopLyrics);
+        if (store.State.DesktopLyrics) Item(store.State.DesktopLyricsLocked ? "解锁桌面歌词" : "锁定桌面歌词", ToggleDesktopLyricsLock);
         Item(TopMost ? "取消窗口置顶" : "窗口置顶", () => { TopMost = !TopMost; });
         Item("音频详情", () => { using var mediaMenu = Menu(media); mediaMenu.Items.Cast<ToolStripItem>().First(x => x.Text == "音视频详情").PerformClick(); });
         Item("选择音轨…", () => ChooseTrack("audio", "aid"));

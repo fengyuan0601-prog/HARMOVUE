@@ -188,7 +188,7 @@ public sealed partial class MainWindow : Form
                 if (!IsDisposed) BeginInvoke(Close);
                 return;
             }
-            timer.Stop(); searchTimer.Stop(); searchTimer.Dispose(); thumbs.Cancel(); thumbs.Dispose();
+            CloseMusicExperience(); timer.Stop(); searchTimer.Stop(); searchTimer.Dispose(); thumbs.Cancel(); thumbs.Dispose();
             integration?.Dispose(); player.Dispose(); stage.Dispose(); store.Dispose();
             // UIA disconnection makes outbound COM calls. Post this final step
             // outside the synchronous WM_CLOSE/SendMessage stack, after data
@@ -850,31 +850,6 @@ public sealed partial class MainWindow : Form
     }
     string? lastNowId;
     void NowPlaying() => BuildNowPlaying();
-    Label? lyrics;
-    LyricsContent? activeLyrics;
-    CancellationTokenSource? lyricsRequest;
-    async void ReadLyrics(Media m)
-    {
-        lyricsRequest?.Cancel();
-        using var request = CancellationTokenSource.CreateLinkedTokenSource(coverLifetime.Token);
-        request.CancelAfter(TimeSpan.FromSeconds(8)); lyricsRequest = request;
-        var target = lyrics; string id = m.Id, path = m.Path;
-        activeLyrics = null;
-        if (target is null) return;
-        target.Text = "";
-        try
-        {
-            var result = await LocalLyrics.ReadTrackAsync(path, m.DownloadedLyrics, request.Token);
-            if (request.IsCancellationRequested || target.IsDisposed || !ReferenceEquals(lyrics, target) || player.Current?.Id != id || player.Current.Path != path) return;
-            activeLyrics = result;
-            double position = result.Timeline(player.Position, player.CurrentStart, m.LyricsDelayMilliseconds);
-            target.Text = result.Lines.Count == 0 ? result.Text.Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0) ?? ""
-                : result.Lines.LastOrDefault(l => l.Time <= position).Text ?? "";
-        }
-        catch (OperationCanceledException) { if (!target.IsDisposed && ReferenceEquals(lyrics, target) && ReferenceEquals(lyricsRequest, request)) target.Text = "歌词暂时不可用"; }
-        catch (Exception e) { Diagnostics.Log(store.DirectoryPath, e); if (!target.IsDisposed && ReferenceEquals(lyrics, target) && ReferenceEquals(lyricsRequest, request)) target.Text = "歌词暂时不可用"; }
-        finally { if (ReferenceEquals(lyricsRequest, request)) lyricsRequest = null; }
-    }
     void ChooseTrack(string type, string property)
     {
         using var json = JsonDocument.Parse(player.Engine.Get("track-list"));
@@ -976,8 +951,9 @@ public sealed partial class MainWindow : Form
         }
         LayoutChrome();
     }
-    void MiniWindow()
+    void OpenVideoMini()
     {
+        if (miniActive) return;
         if (immersiveVideo) ExitVideoPresentation();
         miniActive = true;
         bool videoMode=player.Current?.Kind=="video";
@@ -1152,7 +1128,7 @@ public sealed partial class MainWindow : Form
         var source = MakeCoverSource(m);
         if (!shownCovers.ContainsKey(box)) box.Disposed += (_, _) => shownCovers.Remove(box);
         shownCovers[box] = (m, completed);
-        bool persistent = ReferenceEquals(box, footerCover) || ReferenceEquals(box, railCover);
+        bool persistent = ReferenceEquals(box, footerCover) || ReferenceEquals(box, railCover) || ReferenceEquals(box, musicMiniCover);
         var request = CancellationTokenSource.CreateLinkedTokenSource(coverLifetime.Token, persistent ? CancellationToken.None : thumbs.Token);
         if (coverRequests.TryGetValue(box, out var previous)) previous.Cancel();
         coverRequests[box] = request;
@@ -1245,12 +1221,8 @@ public sealed partial class MainWindow : Form
             if (!dragging && duration > 0)
                 seek.Value = Math.Clamp((int)(player.Position / duration * 10000), 0, 10000);
             clock.Text = Time(player.Position) + " / " + Time(duration);
-            if (lyrics is { IsDisposed: false } && activeLyrics is { Lines.Count: > 0 } captions)
-            {
-                double position = captions.Timeline(player.Position, player.CurrentStart, player.Current?.LyricsDelayMilliseconds ?? 0);
-                lyrics.Text = captions.Lines.LastOrDefault(l => l.Time <= position).Text ?? "";
-            }
         }
+        UpdateMusicExperience();
         status.Visible = !immersiveVideo && (scan != null || DateTime.Now <= messageUntil);
     }
     static string DurationText(double seconds) => double.IsFinite(seconds) && seconds > 0 ? Time(seconds) : "—";

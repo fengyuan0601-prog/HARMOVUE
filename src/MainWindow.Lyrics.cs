@@ -70,7 +70,7 @@ public sealed partial class MainWindow
         local.Click += (_, _) => Try(() =>
         {
             store.SaveLyrics(media, null);
-            if (player.Current?.Id == media.Id && page == "正在播放") ReadLyrics(media);
+            if (player.Current?.Id == media.Id) ReadLyrics(media);
             status.Text = "已恢复本地歌词";
             messageUntil = DateTime.Now.AddSeconds(4);
             dialog.DialogResult = DialogResult.Cancel;
@@ -178,7 +178,7 @@ public sealed partial class MainWindow
         store.SaveLyrics(media, choice.Lyrics);
         status.Text = "歌词已保存";
         messageUntil = DateTime.Now.AddSeconds(4);
-        if (player.Current?.Id == media.Id && page == "正在播放") ReadLyrics(media);
+        if (player.Current?.Id == media.Id) ReadLyrics(media);
     }
 
     void AdjustLyricsTiming(Form owner, Media media)
@@ -194,6 +194,6 @@ public sealed partial class MainWindow
         dialog.Body.Controls.Add(time);
         if (dialog.ShowDialog(owner) != DialogResult.OK) return;
         store.AdjustLyrics(media, (int)time.Value);
-        if (player.Current?.Id == media.Id && page == "正在播放") ReadLyrics(media);
+        if (player.Current?.Id == media.Id) ReadLyrics(media);
     }
 }
