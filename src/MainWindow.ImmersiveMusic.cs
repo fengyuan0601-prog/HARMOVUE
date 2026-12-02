@@ -53,7 +53,7 @@ public sealed partial class MainWindow
             if (w <= 0 || h <= 0) return;
             int margin = Math.Min(w / 8, P(30)), left = margin, top = P(52);
             int usable = Math.Max(1, w - 2 * margin);
-            bool wide = usable >= P(675);
+            bool wide = usable >= P(820);
             int coverColumn = wide ? usable * 43 / 100 : usable;
             int edge = Math.Max(1, Math.Min(Math.Min(coverColumn, P(wide ? 380 : 220)), wide ? h - P(160) : (h - top) * 37 / 100));
             if (wide) top = Math.Max(top, (h - edge - P(100)) / 2);

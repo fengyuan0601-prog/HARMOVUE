@@ -83,7 +83,7 @@ sealed class ImmersiveLyrics : Control
         MoveTo(Math.Clamp(cursor + offset, 0, lines.Count - 1), animate: true);
     }
 
-    int Row => Math.Max(28, (int)(58 * DeviceDpi / 96f));
+    int Row => Math.Max(28, (int)((Height * 96f / DeviceDpi < 230 ? 42 : 58) * DeviceDpi / 96f));
     protected override void OnMouseWheel(MouseEventArgs e) => Browse(e.Delta > 0 ? -2 : 2);
     int RowAt(int y) => (int)Math.Round(center + (y - ClientSize.Height / 2f) / Row);
     protected override void OnMouseMove(MouseEventArgs e)
@@ -125,9 +125,12 @@ sealed class ImmersiveLyrics : Control
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.Clear(BackColor);
+        e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.LineLimit };
         if (lines.Count == 0)
         {
-            TextRenderer.DrawText(e.Graphics, message, Font, ClientRectangle, UiTheme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+            using var ink = new SolidBrush(UiTheme.Muted);
+            e.Graphics.DrawString(message, Font, ink, ClientRectangle, format);
             return;
         }
         int visible = Height / Row / 2 + 2;
@@ -150,8 +153,11 @@ sealed class ImmersiveLyrics : Control
             }
             if (i == cursor && Focused) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(row, -2, -2), foreground, BackColor);
             row.Inflate(-(int)(12 * DeviceDpi / 96f), -3);
-            TextRenderer.DrawText(e.Graphics, lines[i].Text, Font, row, foreground,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            if (row.Width > 0)
+            {
+                using var inkBrush = new SolidBrush(foreground);
+                e.Graphics.DrawString(lines[i].Text, Font, inkBrush, row, format);
+            }
         }
     }
     protected override void Dispose(bool disposing) { if (disposing) motion.Dispose(); base.Dispose(disposing); }

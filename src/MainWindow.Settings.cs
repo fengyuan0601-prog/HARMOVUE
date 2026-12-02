@@ -202,6 +202,11 @@ public sealed partial class MainWindow
         bool previousLight = UiTheme.IsLight;
         UiTheme.SetLight(store.State.Theme == "light");
         UiTheme.RefreshControlColors(this, previousLight);
+        if (musicMini is { IsDisposed: false } mini)
+        {
+            UiTheme.RefreshControlColors(mini, previousLight);
+            UiTheme.WindowChrome(mini, true);
+        }
         if (!Contains(stage)) UiTheme.RefreshControlColors(stage, previousLight);
         UiTheme.WindowChrome(this, !immersiveVideo);
         // Recreate only the browsing controls. The playback engine, its video

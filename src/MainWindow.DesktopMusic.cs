@@ -137,7 +137,7 @@ public sealed partial class MainWindow
     {
         if (player.Current?.Kind == "video") { OpenVideoMini(); return; }
         if (musicMini is { IsDisposed: false } existing) { existing.Show(); existing.WindowState = FormWindowState.Normal; existing.Activate(); return; }
-        var mini = new Form { Text = "HARMOVUE · 迷你播放器", FormBorderStyle = FormBorderStyle.SizableToolWindow,
+        var mini = new Form { Text = "HARMOVUE · 迷你播放器", FormBorderStyle = FormBorderStyle.Sizable, MaximizeBox = false,
             StartPosition = FormStartPosition.Manual, TopMost = true, AutoScaleMode = AutoScaleMode.Dpi,
             ClientSize = new Size(410, 132), MinimumSize = new Size(330, 155), BackColor = UiTheme.Surface,
             ForeColor = UiTheme.Ink, Font = Font, Icon = Brand.AppIcon() };
