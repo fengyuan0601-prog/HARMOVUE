@@ -190,6 +190,10 @@ public sealed partial class MainWindow : Form
             if (scan != null || restoreWork != null)
             {
                 e.Cancel = true;
+                main.Enabled = nav.Enabled = playerBar.Enabled = false;
+                messageUntil = DateTime.MaxValue;
+                status.Text = restoreWork != null ? "正在完成资料恢复后退出…" : "正在等待当前磁盘读取结束…";
+                status.Visible = true;
                 try { if (scanCompletion != null) await scanCompletion; if (restoreWork != null) await restoreWork; } catch { }
                 if (!IsDisposed) BeginInvoke(Close);
                 return;
@@ -1091,11 +1095,13 @@ public sealed partial class MainWindow : Form
     }
     CancellationTokenSource? applyingDirectoryRenames;
     void CancelScans() { scanGeneration++; scan?.Cancel(); applyingDirectoryRenames?.Cancel(); }
-    async Task ScanAll(bool changedByWatcher = false)
+    async Task ScanAll(bool changedByWatcher = false, bool periodic = false)
     {
         if (scan != null || applyingDirectoryRenames != null || shuttingDown || restoringLibrary) return;
         int generation = scanGeneration;
         var changes = watcher.TakeChanges();
+        if (changes.NeedsFullCheck || !changedByWatcher && !periodic) Scanner.ForgetCueScans(store);
+        else if (changedByWatcher) Scanner.InvalidateCueScans(store, changes.Paths);
         if (changes.Renames.Length != 0)
         {
             using var renameRequest = new CancellationTokenSource();
@@ -1117,6 +1123,13 @@ public sealed partial class MainWindow : Form
         foreach (var r in store.State.Roots.Where(r => !r.Paused).ToArray())
         {
             if (shuttingDown || restoringLibrary || generation != scanGeneration) break;
+            string prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(r.Path));
+            if (!Path.EndsInDirectorySeparator(prefix)) prefix += Path.DirectorySeparatorChar;
+            if (!changes.NeedsFullCheck)
+            {
+                if (periodic && watcher.IsWatching(r.Path)) continue;
+                if (changedByWatcher && !changes.Paths.Any(path => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))) continue;
+            }
             await ScanRoot(r.Path, checkVideoFiles: false);
         }
     }
@@ -1214,7 +1227,7 @@ public sealed partial class MainWindow : Form
         uiPerformance.Tick();
         using var measurement = UiPerformance.Measure("tick_sync", page);
         if (scan != null && scanProgress.Take() is { } progress) status.Text = "扫描：" + Path.GetFileName(progress);
-        if(++scanTicks%3000==0 && scan==null && store.State.PeriodicScan && !shuttingDown)_=ScanAll();
+        if(++scanTicks%3000==0 && scan==null && store.State.PeriodicScan && !shuttingDown)_=ScanAll(periodic: !watcher.Due, changedByWatcher: watcher.Due);
         if (!shuttingDown && watcher.RequestRetry()) { status.Text = "部分目录监听暂不可用，正在重试。"; messageUntil = DateTime.Now.AddSeconds(4); }
         if (watcher.Due && scan == null && applyingDirectoryRenames == null && !shuttingDown) _ = ScanAll(changedByWatcher: true);
         if (Visible && (store.State.WatchFolders || store.State.PeriodicScan) && (page is "首页" or "视频库" or "收藏"))

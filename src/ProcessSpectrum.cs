@@ -58,7 +58,15 @@ sealed class ProcessSpectrum : IDisposable
             Marshal.WriteIntPtr(variant, 16, parameters);
             Check(ActivateAudioInterfaceAsync(@"VAD\Process_Loopback", ref iid, variant, callback, out pending));
             // The OS owns the pending activation. Keep its arguments alive until the callback completes.
-            client = await ready.Task.ConfigureAwait(false);
+            try { client = await ready.Task.WaitAsync(TimeSpan.FromSeconds(3), token).ConfigureAwait(false); }
+            catch (Exception failure) when (failure is TimeoutException or OperationCanceledException)
+            {
+                if (!token.IsCancellationRequested) Volatile.Write(ref error, failure);
+                // Cancellation stops use of the result, not the OS activation.
+                // Keep the native parameters alive until its callback completes.
+                try { client = await ready.Task.ConfigureAwait(false); } catch { }
+                return;
+            }
             token.ThrowIfCancellationRequested();
             var format = new WaveFormat { FormatTag = 1, Channels = 2, SamplesPerSecond = Rate,
                 BitsPerSample = 16, BlockAlign = 4, AverageBytesPerSecond = Rate * 4 };
@@ -69,7 +77,8 @@ sealed class ProcessSpectrum : IDisposable
             Check(client.SetEventHandle(available.SafeWaitHandle.DangerousGetHandle()));
             Check(client.Start());
             started = true;
-            Read(capture, available, token);
+            await Task.Factory.StartNew(() => Read(capture, available, token), CancellationToken.None,
+                TaskCreationOptions.LongRunning, TaskScheduler.Default).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception failure) { Volatile.Write(ref error, failure); }

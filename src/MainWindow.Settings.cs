@@ -79,7 +79,7 @@ public sealed partial class MainWindow
             artwork.SetEnabled(value);
             if (value) RefreshArtwork();
         }, showDetail: true);
-        Toggle("自动检查目录", "每 10 分钟增量检查一次。", store.State.PeriodicScan, value => store.State.PeriodicScan = value);
+        Toggle("自动检查目录", "每 10 分钟检查未实时监听的目录。", store.State.PeriodicScan, value => store.State.PeriodicScan = value);
         Toggle("实时监听变化", "文件变化时更新播放器记录。", store.State.WatchFolders, value => { store.State.WatchFolders = value; UpdateWatchers(); });
 
         Section("播放");

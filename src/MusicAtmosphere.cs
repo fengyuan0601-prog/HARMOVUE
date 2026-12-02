@@ -12,8 +12,11 @@ sealed class MusicAtmosphere : GlassCanvas
     ProcessSpectrum? spectrum;
     Rectangle spectrumArea;
     Color tone;
-    bool clean, running, requestedSpectrum, failed, spectrumUnavailable;
-    public bool SpectrumAvailable => Environment.OSVersion.Version.Build >= 20348 && !spectrumUnavailable && !failed;
+    bool clean, running, requestedSpectrum;
+    long spectrumRetryAt, renderRetryAt;
+    int spectrumFailures, renderFailures;
+    Task? retiringSpectrum;
+    public bool SpectrumAvailable => Environment.OSVersion.Version.Build >= 20348 && spectrumFailures < 3 && renderFailures < 3;
     int rain;
     float phase;
     string? track;
@@ -27,7 +30,12 @@ sealed class MusicAtmosphere : GlassCanvas
         frames.Tick += (_, _) =>
         {
             if (!Visible) { StopEffects(); return; }
-            if (spectrum?.Failed == true) { spectrumUnavailable = true; StopSpectrum(); }
+            if (spectrum?.Failed == true)
+            {
+                spectrumFailures++;
+                spectrumRetryAt = Environment.TickCount64 + 3000;
+                StopSpectrum();
+            }
             phase += .012f;
             if (phase >= 2000) phase = 0;
             if (rain > 0) Invalidate(); else Invalidate(spectrumArea);
@@ -73,14 +81,15 @@ sealed class MusicAtmosphere : GlassCanvas
         }
         if (showSpectrum != requestedSpectrum)
         {
-            StopSpectrum(); spectrumUnavailable = false;
+            StopSpectrum(); spectrumFailures = 0; spectrumRetryAt = 0;
         }
         rainLevel = Math.Clamp(rainLevel, 0, 3);
         bool changed = clean != pure || running != playing || rain != rainLevel || requestedSpectrum != showSpectrum;
         clean = pure; running = playing; rain = rainLevel; requestedSpectrum = showSpectrum;
-        if (playing && Visible && !failed)
+        if (playing && Visible && renderFailures < 3 && Environment.TickCount64 >= renderRetryAt)
         {
-            if (showSpectrum && SpectrumAvailable && spectrum is null)
+            if (showSpectrum && SpectrumAvailable && spectrum is null && retiringSpectrum is not { IsCompleted: false }
+                && Environment.TickCount64 >= spectrumRetryAt)
                 spectrum = new ProcessSpectrum();
             if ((rain > 0 || spectrum != null) && !frames.Enabled) frames.Start();
             if (rain == 0 && spectrum == null) frames.Stop();
@@ -89,7 +98,13 @@ sealed class MusicAtmosphere : GlassCanvas
         if (changed) Invalidate();
     }
 
-    void StopSpectrum() { spectrum?.Dispose(); spectrum = null; }
+    void StopSpectrum()
+    {
+        if (spectrum is not { } previous) return;
+        spectrum = null;
+        retiringSpectrum = previous.Completion;
+        previous.Dispose();
+    }
     void StopEffects() { frames.Stop(); StopSpectrum(); }
 
     protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if (!Visible) StopEffects(); }
@@ -102,7 +117,7 @@ sealed class MusicAtmosphere : GlassCanvas
             using var wash = new LinearGradientBrush(ClientRectangle, Color.FromArgb(49, tone), Color.FromArgb(0, tone), LinearGradientMode.Horizontal);
             e.Graphics.FillRectangle(wash, ClientRectangle);
         }
-        if (!running || failed) return;
+        if (!running || renderFailures >= 3 || Environment.TickCount64 < renderRetryAt) return;
         try
         {
             if (rain > 0)
@@ -127,7 +142,12 @@ sealed class MusicAtmosphere : GlassCanvas
                 }
             }
         }
-        catch (System.Runtime.InteropServices.ExternalException) { failed = true; StopEffects(); }
+        catch (System.Runtime.InteropServices.ExternalException)
+        {
+            renderFailures++;
+            renderRetryAt = Environment.TickCount64 + 3000;
+            StopEffects();
+        }
     }
     protected override void Dispose(bool disposing) { if (disposing) { StopEffects(); frames.Dispose(); } base.Dispose(disposing); }
 }

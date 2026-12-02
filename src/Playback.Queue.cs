@@ -27,6 +27,7 @@ public sealed partial class Playback
     int consecutiveOpenFailures;
     bool queueAccessStopped;
     int? relinkedCurrentIndex;
+    long? awaitingOutputEntry, readyOutputEntry;
 
     void ResetNativeQueue(IEnumerable<Media> queue)
     {
@@ -35,6 +36,7 @@ public sealed partial class Playback
         nativeAliases.Clear(); stagedEndedIndex = null; relinkedCurrentIndex = null;
         currentSource = null; currentEntry = null; currentPosition = 0; fillCursor = 0;
         consecutiveOpenFailures = 0; queueAccessStopped = false;
+        awaitingOutputEntry = readyOutputEntry = null;
     }
 
     void AddNative(int logical, double offset = 0, bool startIfEmpty = true)
@@ -53,7 +55,7 @@ public sealed partial class Playback
         if (nativeQueue[logical].Cue.Length != 0) nativeAliases[id] = alias;
     }
 
-    void SetCurrentOccurrence(int logical)
+    void RetireRelinkedOccurrence(int logical)
     {
         if (relinkedCurrentIndex is int stale && stale != logical && logicalEntries.TryGetValue(stale, out long staleId)
             && (!TryNativeEntry(out long liveId) || staleId != liveId))
@@ -62,6 +64,10 @@ public sealed partial class Playback
             if (oldIndex >= 0) RemoveNativeAt(oldIndex);
             relinkedCurrentIndex = null;
         }
+    }
+
+    void SetCurrentOccurrence(int logical)
+    {
         var nextSource = logical >= 0 && logical < nativeQueue.Count ? nativeQueue[logical] : null;
         if (!ReferenceEquals(currentSource, nextSource)) currentPosition = 0;
         currentSource = nextSource;

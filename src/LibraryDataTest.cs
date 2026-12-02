@@ -8,6 +8,12 @@ using Microsoft.Data.Sqlite;
 
 namespace LocalMedia;
 
+sealed class ScanEvents : IProgress<string>
+{
+    public List<string> Paths { get; } = [];
+    public void Report(string value) => Paths.Add(value);
+}
+
 static class LibraryDataTest
 {
     public static void Run(string data)
@@ -126,6 +132,30 @@ static class LibraryDataTest
                 && types.FindById(recording.Id) is { DownloadedLyrics.Timed: true, LyricsDelayMilliseconds: 450 },
                 "a type change survives export and restoration without losing valid occurrences, history or lyrics calibration");
         }
+        string incremental = Path.Combine(data, "incremental-cue");
+        Directory.CreateDirectory(incremental);
+        string audio = Path.Combine(incremental, "album.wav");
+        File.WriteAllText(audio, "synthetic source");
+        string sheet = Path.Combine(incremental, "album.cue");
+        void WriteCue(string title) => File.WriteAllText(sheet, $"FILE \"album.wav\" WAVE\n TRACK 01 AUDIO\n TITLE \"{title}\"\n INDEX 01 00:00:00\n");
+        WriteCue("First title");
+        using (var cueStore = new Store(Path.Combine(data, "incremental-store")))
+        {
+            var progress = new ScanEvents();
+            void Scan() { progress.Paths.Clear(); Scanner.Scan(cueStore, incremental, progress, default).GetAwaiter().GetResult(); }
+            Scan();
+            var track = cueStore.Media.Single(item => item.Cue == sheet);
+            string id = track.Id;
+            Scan();
+            Check(!progress.Paths.Contains(sheet), "unchanged CUE sheet skips reparsing on a repeat scan");
+            WriteCue("A changed song title");
+            Scan();
+            Check(progress.Paths.Contains(sheet) && track.Title == "A changed song title" && track.Id == id, "changed CUE updates the original track");
+            File.AppendAllText(audio, "changed source size");
+            Scan();
+            Check(progress.Paths.Contains(sheet) && track.Size == new FileInfo(audio).Length, "managed source change invalidates CUE scan stamp");
+        }
+
         LyricsVideoLibraryTest.Run(data, Check);
         ArtworkAuditTest.Run(data, Check);
         results.Add("Data/file-service checks only; no GUI, physical audio or picture claim.");

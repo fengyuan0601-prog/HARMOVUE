@@ -286,6 +286,7 @@ public sealed partial class Store : IDisposable
     }
     void Load()
     {
+        Scanner.ForgetCueScans(this);
         State = new();
         items = [];
         persisted.Clear();
@@ -731,6 +732,29 @@ public static class Scanner
         }
         return result;
     }
+    sealed record CueScanStamp(FileStamp Sheet, IReadOnlyDictionary<string, FileStamp> Sources);
+    readonly record struct FileStamp(long Bytes, DateTime ModifiedUtc)
+    {
+        public static FileStamp Read(string path)
+        {
+            var file = new FileInfo(path);
+            return new(file.Length, file.LastWriteTimeUtc);
+        }
+    }
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Store, System.Collections.Concurrent.ConcurrentDictionary<string, CueScanStamp>> cueStamps = new();
+
+    internal static void ForgetCueScans(Store store) => cueStamps.Remove(store);
+    internal static void InvalidateCueScans(Store store, IEnumerable<string> paths)
+    {
+        if (!cueStamps.TryGetValue(store, out var cached)) return;
+        foreach (string path in paths)
+            if (string.Equals(System.IO.Path.GetExtension(path), ".cue", StringComparison.OrdinalIgnoreCase))
+                cached.TryRemove(path, out _);
+    }
+
+    static bool SameCueFiles(CueScanStamp previous, FileStamp sheet) =>
+        previous.Sheet == sheet && previous.Sources.All(source => FileStamp.Read(source.Key) == source.Value);
+
     public static Task Scan(Store store, string root, IProgress<string> progress, CancellationToken cancel) =>
         Scan(store, root, progress, cancel, null);
 
@@ -741,6 +765,7 @@ public static class Scanner
             var known = store.Media.Where(m => m.Cue.Length == 0).GroupBy(m => m.Path, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
             var batch = new List<Media>();
+            var cueCache = cueStamps.GetValue(store, _ => new(StringComparer.OrdinalIgnoreCase));
             var opts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
             var paths = new List<string>();
             foreach (string path in Directory.EnumerateFiles(root, "*", opts))
@@ -763,10 +788,32 @@ public static class Scanner
                         string extension = System.IO.Path.GetExtension(path);
                         if (extension.Equals(".cue", StringComparison.OrdinalIgnoreCase))
                         {
+                            var stamp = FileStamp.Read(path);
+                            if (cueCache.TryGetValue(path, out var previous))
+                            {
+                                bool unchanged;
+                                try { unchanged = SameCueFiles(previous, stamp); }
+                                catch (IOException) { unchanged = false; }
+                                if (unchanged) continue;
+                                cueCache.TryRemove(path, out _);
+                            }
                             var tracks = Cue(path); // Parse completely before changing any existing tracks.
                             cancel.ThrowIfCancellationRequested();
                             Flush();
                             try { store.UpsertCue(path, tracks); } catch { commitFailed = true; throw; }
+                            // Offline sources are deliberately never cached. Save only a stable
+                            // snapshot after the database transaction successfully committed.
+                            if (tracks.All(track => track.Size > 0) && FileStamp.Read(path) == stamp)
+                            {
+                                var sources = tracks.DistinctBy(track => track.Path, StringComparer.OrdinalIgnoreCase)
+                                    .ToDictionary(track => track.Path, track => new FileStamp(track.Size, track.ModifiedUtc), StringComparer.OrdinalIgnoreCase);
+                                var next = new CueScanStamp(stamp, sources);
+                                if (SameCueFiles(next, stamp))
+                                {
+                                    if (cueCache.Count >= 16384) cueCache.Clear();
+                                    cueCache[path] = next;
+                                }
+                            }
                         }
                         else if (Extensions.Contains(extension))
                         {

@@ -113,7 +113,7 @@ public sealed class DirectoryMonitor : IDisposable
         {
             if (disposed || sender is FileSystemWatcher watch && !wanted.Contains(watch.Path, StringComparer.OrdinalIgnoreCase)) return;
             if (changedPaths.Count >= 4096 || extension.Length == 0 || directory || unknownRemoval) fullCheck = true;
-            else if (media) changedPaths.Add(e.FullPath);
+            else changedPaths.Add(e.FullPath);
             if (!directory && e is RenamedEventArgs moved && oldMedia)
             {
                 if (changedPaths.Count < 4096) changedPaths.Add(moved.OldFullPath);

@@ -540,32 +540,43 @@ public sealed partial class Playback : IDisposable
     }
     void OnEvent(int id, int error)
     {
-        long? eventEntry = id == 7 ? Engine.EndedEntryId : id == 8 ? Engine.StartedEntryId : null;
+        long? eventEntry = id == 7 ? Engine.EndedEntryId : id is 6 or 8 or 21 ? Engine.StartedEntryId : null;
         bool skippedCue = id == 7 && eventEntry.HasValue && cueGuard?.ConsumeSkip(eventEntry.Value) == true;
-        if (id is 7 or 8 && Current == null) return;
+        if (id is 6 or 7 or 8 or 21 && Current == null) return;
         int index = -1;
-        if (queueAccessStopped && id is 7 or 8) return;
+        if (queueAccessStopped && id is 6 or 7 or 8 or 21) return;
         if (eventEntry.HasValue && !nativeOccurrences.TryGetValue(eventEntry.Value, out index)) return;
+        if (id == 6 && index >= 0)
+        {
+            loading = true;
+            readyOutputEntry = null;
+        }
         if (id == 8 && index >= 0)
         {
             Diagnostics.TracePlayback("file loaded event received", Current?.Id ?? "", playbackGeneration);
             consecutiveOpenFailures = 0;
             FileLoaded(index);
-            if (currentEntry == eventEntry && Current != null)
-                Diagnostics.TracePlayback("file loaded", Current.Id, playbackGeneration);
         }
-        if (id == 21) Diagnostics.TracePlayback("playback restart event received", Current?.Id ?? "", playbackGeneration);
-        if (id == 21 && Diagnostics.PlaybackTraceEnabled && Current != null && TryNativeEntry(out long restarted) && restarted == currentEntry)
-            Diagnostics.TracePlayback("playback restart", Current.Id, playbackGeneration);
+        if (id == 21 && eventEntry == currentEntry && eventEntry.HasValue)
+        {
+            Diagnostics.TracePlayback("playback restart event received", Current?.Id ?? "", playbackGeneration);
+            if (awaitingOutputEntry == eventEntry) readyOutputEntry = eventEntry;
+            if (Current != null) Diagnostics.TracePlayback("playback restart", Current.Id, playbackGeneration);
+        }
         if (id == 7)
         {
             // A failed first open can end without FILE_LOADED. Leave preparing
             // mode so the play button and a later retry reflect the idle core.
-            if (eventEntry.HasValue && currentEntry == eventEntry && (error < 0 || skippedCue))
+            if (eventEntry.HasValue && (currentEntry == eventEntry || Engine.StartedEntryId == eventEntry))
             {
+                if (awaitingOutputEntry == eventEntry)
+                    awaitingOutputEntry = readyOutputEntry = null;
                 loading = false;
-                desiredPaused = true;
-                enginePropertyCache.Clear();
+                if (error < 0 || skippedCue)
+                {
+                    desiredPaused = true;
+                    enginePropertyCache.Clear();
+                }
             }
             if (Engine.EndReason is 0 or 4 && index >= 0) stagedEndedIndex = index;
             if ((error < 0 || skippedCue) && index >= 0 && store.State.Repeat == "all")
@@ -616,11 +627,9 @@ public sealed partial class Playback : IDisposable
         var candidate = store.FindById(Session.Queue[index]);
         if (candidate == null) return;
 
-        // FILE_LOADED can be delivered after the core moves on or reaches
-        // idle. Its occurrence determines history, even then. Track commands
-        // belong only to the file the core is actually playing.
-        bool live = TryNativeEntry(out long liveId) && nativeOccurrences.TryGetValue(liveId, out int liveIndex) && liveIndex == index;
-        loading = !live && Engine.Get("idle-active") != "yes";
+        // FILE_LOADED identifies the occurrence even when the event is polled
+        // late. WASAPI or the video output can still be initializing here.
+        // Update managed history now and defer native reads until restart.
         CancelPendingSeek();
         if (Session.Index != index && !navigatingBack) Session.History.Add(Session.Index);
         navigatingBack = false;
@@ -633,18 +642,29 @@ public sealed partial class Playback : IDisposable
         previous = -1;
         lastTick = DateTime.UtcNow;
         if (store.State.RecordHistory) candidate.LastPlayed = lastTick;
-        if (live)
-        {
-            Safe(() => Engine.Set("sid", "auto"));
-            ScheduleSubtitles();
-            Safe(() => Engine.Set("aid", candidate.Audio));
-            if (candidate.Subtitle != "auto") Safe(() => Engine.Set("sid", candidate.Subtitle));
-            Safe(() => Engine.Set("sub-delay", candidate.SubDelay));
-            Safe(() => Engine.Set("audio-delay", candidate.AudioDelay));
-            TrackChanged();
-        }
+        awaitingOutputEntry = currentEntry;
+        loading = awaitingOutputEntry.HasValue;
+        Diagnostics.TracePlayback("file loaded", candidate.Id, playbackGeneration);
         Changed?.Invoke();
-        EnsureSuccessors(index);
+    }
+
+    void ApplyReadyOutput()
+    {
+        if (readyOutputEntry is not long entry || awaitingOutputEntry != entry || currentEntry != entry || Current is not { } candidate) return;
+        awaitingOutputEntry = readyOutputEntry = null;
+        loading = false;
+        enginePropertyCache.Clear();
+        if (!TryNativeEntry(out long live) || live != entry) return;
+        RetireRelinkedOccurrence(Session.Index);
+        Safe(() => Engine.Set("sid", "auto"));
+        ScheduleSubtitles();
+        Safe(() => Engine.Set("aid", candidate.Audio));
+        if (candidate.Subtitle != "auto") Safe(() => Engine.Set("sid", candidate.Subtitle));
+        Safe(() => Engine.Set("sub-delay", candidate.SubDelay));
+        Safe(() => Engine.Set("audio-delay", candidate.AudioDelay));
+        TrackChanged();
+        EnsureSuccessors(Session.Index);
+        Changed?.Invoke();
     }
     static void Safe(Action a)
     {
@@ -690,6 +710,8 @@ public sealed partial class Playback : IDisposable
     {
         if (engine == null) return;
         engine.Poll();
+        ApplyReadyOutput();
+        if (loading) return;
         TraceFirstOutput();
         ContinueStagedQueue();
         CompleteSubtitles();
