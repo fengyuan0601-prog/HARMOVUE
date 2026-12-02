@@ -48,6 +48,7 @@ public sealed partial class MainWindow
         // table or shelf and synchronously rebuild the backdrop underneath.
         SetQueueReveal(from);
         LayoutQueueDrawer();
+        layoutImmersiveMusic?.Invoke();
         queueMotion.Run(170, progress => SetQueueReveal(from + (target - from) * progress),
             () => { queueAnimating = false; LayoutQueueDrawer(); ClearQueueRegion(); if (queueDrawerOpen) railQueue.Focus(); });
     }
@@ -129,8 +130,8 @@ public sealed partial class MainWindow
         if (!queueDrawerOpen) return;
         using var measurement = UiPerformance.Measure("queue_drawer_update", count: player.Session.Queue.Count);
         var session = player.Session;
-        const int previewSize = 80;
-        int start = Math.Clamp(session.Index - 20, 0, Math.Max(0, session.Queue.Count - previewSize));
+        const int previewSize = 32;
+        int start = Math.Clamp(session.Index - 8, 0, Math.Max(0, session.Queue.Count - previewSize));
         bool selectionChanged = railPlaybackIndex != session.Index;
         if (railQueueDirty || start != railWindowStart)
         {

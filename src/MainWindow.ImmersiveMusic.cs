@@ -7,7 +7,7 @@ public sealed partial class MainWindow
 {
     ImmersiveLyrics? immersiveLyrics;
     MusicAtmosphere? musicAtmosphere;
-    Action<Media>? updateImmersiveTrack;
+    Action<Media>? updateImmersiveTrack; Action? layoutImmersiveMusic;
     LyricsContent? activeLyrics;
     string lyricStatus = "";
     (string Id, string Path, SavedLyrics? Saved)? lyricKey;
@@ -40,7 +40,7 @@ public sealed partial class MainWindow
         };
         host.Disposed += (_, _) =>
         {
-            if (ReferenceEquals(musicAtmosphere, host)) updateImmersiveTrack = null;
+            if (ReferenceEquals(musicAtmosphere, host)) { updateImmersiveTrack = null; layoutImmersiveMusic = null; }
         };
         var lyrics = new ImmersiveLyrics { Font = OwnedFont(13), BackColor = UiTheme.Surface };
         immersiveLyrics = lyrics;
@@ -69,6 +69,11 @@ public sealed partial class MainWindow
             if (host.IsDisposed) return;
             int P(int value) => (int)(value * host.DeviceDpi / 96f);
             int w = host.ClientSize.Width, h = host.ClientSize.Height;
+            if (queueDrawerOpen)
+            {
+                int right = host.PointToClient(PointToScreen(nowRail.Location)).X;
+                w = Math.Min(w, right);
+            }
             if (w <= 0 || h <= 0) return;
             int margin = Math.Min(w / 8, P(30)), left = margin, top = P(52);
             int usable = Math.Max(1, w - 2 * margin);
@@ -96,6 +101,7 @@ public sealed partial class MainWindow
             follow.SetBounds(edit.Left - P(97), P(8), P(94), P(34));
         }
         host.Resize += (_, _) => LayoutMusic();
+        layoutImmersiveMusic = LayoutMusic;
         content.Controls.Add(host);
         host.BringToFront();
         LayoutMusic();

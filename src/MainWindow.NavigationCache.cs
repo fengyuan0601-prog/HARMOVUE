@@ -11,8 +11,18 @@ public sealed partial class MainWindow
     readonly Dictionary<string, LibraryActionsCache> libraryActionsCache = [];
     readonly Dictionary<string, LibraryEmptyCache> libraryEmptyCache = [];
     readonly record struct LibraryChromeEnvironment(bool Light, bool HighContrast, int Dpi, float Scale);
-    readonly record struct LibraryActionsState(string Mode, string Group, bool Empty, bool PlayAll, bool Cards, LibraryChromeEnvironment Environment);
-    sealed record LibraryActionsCache(FlowLayoutPanel Control, LibraryActionsState State, string[] Filters);
+    sealed class LibraryActionsCache
+    {
+        public required FlowLayoutPanel Control { get; init; }
+        public required LibraryChromeEnvironment Environment { get; init; }
+        public required UiButton[] Tabs { get; init; }
+        public required Button Back { get; init; }
+        public required UiComboBox Filter { get; init; }
+        public required Button Play { get; init; }
+        public Button? ToggleView { get; init; }
+        public string[] Filters { get; set; } = [];
+        public bool UpdatingFilter { get; set; }
+    }
     sealed record LibraryEmptyCache(GlassCanvas Control, LibraryChromeEnvironment Environment, Action Arrange);
 
     LibraryChromeEnvironment CurrentLibraryChromeEnvironment() => new(UiTheme.IsLight,
@@ -46,7 +56,7 @@ public sealed partial class MainWindow
         // A theme/DPI change also reaches shells currently detached from the
         // form, which the normal active-control palette walk cannot refresh.
         foreach (var pair in libraryActionsCache.ToArray())
-            if (pair.Value.State.Environment != environment)
+            if (pair.Value.Environment != environment)
             {
                 libraryActionsCache.Remove(pair.Key);
                 if (!pair.Value.Control.IsDisposed) Release(pair.Value.Control);
@@ -61,52 +71,90 @@ public sealed partial class MainWindow
 
     FlowLayoutPanel LibraryActions(string mode, bool emptyLibrary)
     {
-        bool playAll = visible.Count > 0 && (page == "音乐库" && mode == "歌曲" || group != "全部");
-        var state = new LibraryActionsState(mode, group, emptyLibrary, playAll, useCards, CurrentLibraryChromeEnvironment());
-        string[] filters = [];
-        if (!emptyLibrary && (page == "视频库" || mode == "文件夹"))
+        bool music = page == "音乐库";
+        string[] filters = !emptyLibrary && (!music || mode == "文件夹") ? LibraryFilterOptions(music ? "music" : "video") : [];
+        if (!libraryActionsCache.TryGetValue(page, out var cached) || cached.Control.IsDisposed)
+            libraryActionsCache[page] = cached = CreateLibraryActions(music);
+
+        var panel = cached.Control;
+        panel.SuspendLayout();
+        try
         {
-            string kind = page == "音乐库" ? "music" : "video";
-            filters = LibraryFilterOptions(kind);
-        }
-        if (libraryActionsCache.TryGetValue(page, out var cached))
-        {
-            // Include the actual option values: a directory migration or changed
-            // category can keep the same media count while changing this menu.
-            if (!cached.Control.IsDisposed && cached.State == state && cached.Filters.SequenceEqual(filters))
+            foreach (var tab in cached.Tabs)
             {
-                if (cached.Control.Parent != content) content.Controls.Add(cached.Control);
-                cached.Control.Visible = true; cached.Control.BringToFront();
-                return cached.Control;
+                bool selected = tab.Text == mode;
+                if (tab.Selected != selected)
+                {
+                    tab.Selected = selected;
+                    tab.ForeColor = selected ? UiTheme.Ink : UiTheme.Muted;
+                }
             }
-            libraryActionsCache.Remove(page);
-            if (!cached.Control.IsDisposed) Release(cached.Control);
+            cached.Back.Visible = !emptyLibrary && music && group != "全部";
+            cached.Play.Visible = visible.Count > 0 && (music && mode == "歌曲" || group != "全部");
+            if (cached.ToggleView is { } toggle)
+            {
+                toggle.Visible = !emptyLibrary;
+                toggle.Text = useCards ? "切换列表" : "切换封面";
+            }
+            var combo = cached.Filter;
+            combo.Visible = filters.Length != 0;
+            if (filters.Length != 0)
+            {
+                cached.UpdatingFilter = true;
+                try
+                {
+                    if (!ReferenceEquals(cached.Filters, filters) && !cached.Filters.SequenceEqual(filters))
+                    {
+                        combo.BeginUpdate();
+                        try { combo.Items.Clear(); combo.Items.AddRange(filters); }
+                        finally { combo.EndUpdate(); }
+                    }
+                    cached.Filters = filters;
+                    if (!Equals(combo.SelectedItem, group)) combo.SelectedItem = group;
+                }
+                finally { cached.UpdatingFilter = false; }
+            }
+            if (panel.Parent != content) content.Controls.Add(panel);
+            panel.Visible = true;
+            panel.BringToFront();
         }
-        var actions = Actions();
-        // Keep inherited fonts stable while the native controls are detached.
-        actions.Font = Font;
-        libraryActionsCache.Add(page, new(actions, state, filters));
-        foreach (string label in page == "音乐库" ? new[] { "歌曲", "专辑", "歌手", "文件夹" } : new[] { "全部视频", "文件夹" })
+        finally { panel.ResumeLayout(); }
+        return panel;
+    }
+
+    LibraryActionsCache CreateLibraryActions(bool music)
+    {
+        var panel = Actions();
+        panel.Font = Font;
+        panel.SuspendLayout();
+        var tabs = new List<UiButton>();
+        foreach (string label in music ? new[] { "歌曲", "专辑", "歌手", "文件夹" } : new[] { "全部视频", "文件夹" })
         {
-            string value = label;
-            var tab = (UiButton)Button(label, () => { if (page == "音乐库") libraryMode = value; else videoLibraryMode = value; group = "全部"; selectedList = null; Render(); }, label.Length > 2 ? 98 : 78, 40);
+            var tab = (UiButton)Button(label, () =>
+            {
+                if (music) libraryMode = label; else videoLibraryMode = label;
+                group = "全部"; selectedList = null; Render();
+            }, label.Length > 2 ? 98 : 78, 40);
             tab.Font = OwnedFont(10);
-            tab.Style = UiButtonStyle.Tab; tab.Selected = mode == label; tab.ForeColor = tab.Selected ? UiTheme.Ink : UiTheme.Muted;
-            tab.Margin = new Padding(0, 0, 6, 4); actions.Controls.Add(tab);
+            tab.Style = UiButtonStyle.Tab;
+            tab.ForeColor = UiTheme.Muted;
+            tab.Margin = new Padding(0, 0, 6, 4);
+            tabs.Add(tab);
         }
-        if (!emptyLibrary && group != "全部" && page != "视频库")
-            actions.Controls.Add(Button("返回全部", () => { group = "全部"; selectedList = null; Render(); }, 100, 40));
-        if (filters.Length > 0)
+        var back = Button("返回全部", () => { group = "全部"; selectedList = null; Render(); }, 100, 40);
+        var filter = new UiComboBox { Width = 190 };
+        var play = Button("播放全部", () => { if (visible.Count > 0) Play(visible[0]); }, 110, 40);
+        var toggle = music ? null : Button("切换列表", () => { useCards = !useCards; Render(); }, 110, 40);
+        var cached = new LibraryActionsCache
         {
-            var filter = new UiComboBox { Width = 190 };
-            filter.Items.AddRange(filters); filter.SelectedItem = group;
-            filter.SelectedIndexChanged += (_, _) => { group = filter.Text; Render(); };
-            actions.Controls.Add(filter);
-        }
-        if (playAll) actions.Controls.Add(Button("播放全部", () => { if (visible.Count > 0) Play(visible[0]); }, 110, 40));
-        if (!emptyLibrary && page == "视频库")
-            actions.Controls.Add(Button(useCards ? "切换列表" : "切换封面", () => { useCards = !useCards; Render(); }, 110, 40));
-        return actions;
+            Control = panel, Environment = CurrentLibraryChromeEnvironment(), Tabs = tabs.ToArray(),
+            Back = back, Filter = filter, Play = play, ToggleView = toggle
+        };
+        filter.SelectedIndexChanged += (_, _) => { if (!cached.UpdatingFilter) { group = filter.Text; Render(); } };
+        panel.Controls.AddRange([.. tabs, back, filter, play]);
+        if (toggle != null) panel.Controls.Add(toggle);
+        panel.ResumeLayout(performLayout: false);
+        return cached;
     }
 
     void LibraryEmptyState()

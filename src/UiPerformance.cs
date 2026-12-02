@@ -218,9 +218,10 @@ sealed class UiRedrawBatch(Control surface) : IDisposable
     {
         if (disposed || surface.IsDisposed || !surface.IsHandleCreated || !surface.Visible) return;
         using var measure = UiPerformance.Measure("browse_redraw_complete");
-        // Include native child/nonclient areas and present once after layout.
-        // RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW.
-        RedrawWindow(surface.Handle, 0, 0, 0x0001 | 0x0004 | 0x0400 | 0x0080 | 0x0100);
+        // Include native child/nonclient areas. Queue the paint with ordinary
+        // window messages so navigation does not block on a forced tree paint.
+        // RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN.
+        RedrawWindow(surface.Handle, 0, 0, 0x0001 | 0x0004 | 0x0400 | 0x0080);
     }
     public void Dispose() { disposed = true; revision++; }
 }
