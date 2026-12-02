@@ -36,11 +36,27 @@ sealed class MusicAtmosphere : GlassCanvas
                 spectrumRetryAt = Environment.TickCount64 + 3000;
                 StopSpectrum();
             }
-            phase += .012f;
-            if (phase >= 2000) phase = 0;
-            if (rain > 0) Invalidate(); else Invalidate(spectrumArea);
+            float previous = phase;
+            phase = phase >= 2000 ? 0 : phase + .012f;
+            if (rain == 0) { Invalidate(spectrumArea); return; }
+
+            using var dirty = new Region();
+            dirty.MakeEmpty();
+            if (spectrum != null) dirty.Union(spectrumArea);
+            for (int i = 0; i < rain * 28; i++)
+            {
+                var drop = drops[i];
+                float x = drop.X * Width;
+                dirty.Union(RainBounds(x, DropY(drop.Y, drop.Speed, previous), drop.Length));
+                dirty.Union(RainBounds(x, DropY(drop.Y, drop.Speed, phase), drop.Length));
+            }
+            Invalidate(dirty);
         };
     }
+
+    float DropY(float start, float speed, float offset) => (start + offset * speed) % 1f * Height;
+    static Rectangle RainBounds(float x, float y, float length) =>
+        Rectangle.Ceiling(new RectangleF(x - 4, y - 2, 7, length + 4));
 
     public void SetSpectrumArea(Rectangle area)
     {
@@ -115,7 +131,7 @@ sealed class MusicAtmosphere : GlassCanvas
         if (!clean && !tone.IsEmpty)
         {
             using var wash = new LinearGradientBrush(ClientRectangle, Color.FromArgb(49, tone), Color.FromArgb(0, tone), LinearGradientMode.Horizontal);
-            e.Graphics.FillRectangle(wash, ClientRectangle);
+            e.Graphics.FillRectangle(wash, e.ClipRectangle);
         }
         if (!running || renderFailures >= 3 || Environment.TickCount64 < renderRetryAt) return;
         try
@@ -126,7 +142,8 @@ sealed class MusicAtmosphere : GlassCanvas
                 for (int i = 0; i < rain * 28; i++)
                 {
                     var drop = drops[i];
-                    float x = drop.X * Width, y = (drop.Y + phase * drop.Speed) % 1f * Height;
+                    float x = drop.X * Width, y = DropY(drop.Y, drop.Speed, phase);
+                    if (!e.ClipRectangle.IntersectsWith(RainBounds(x, y, drop.Length))) continue;
                     e.Graphics.DrawLine(streak, x, y, x - 1.5f, y + drop.Length);
                 }
             }

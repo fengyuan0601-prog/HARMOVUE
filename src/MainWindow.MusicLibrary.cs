@@ -5,7 +5,7 @@ namespace LocalMedia;
 
 public sealed partial class MainWindow
 {
-    readonly Panel nowRail = new GlassCanvas() { Dock = DockStyle.Right, Width = 320, Visible = false };
+    readonly Panel nowRail = new GlassCanvas() { Width = 320, Visible = false };
     readonly PictureBox railCover = new CoverPictureBox { Visible = false };
     readonly UiListBox railQueue = new() { BackColor = UiTheme.Surface };
     Label railHeading = null!, railEmpty = null!;
@@ -32,7 +32,7 @@ public sealed partial class MainWindow
         railQueue.DoubleClick += (_, _) => { if (railQueue.SelectedIndex >= 0 && railQueue.SelectedIndex < railQueueIndices.Count) SelectQueue(railQueueIndices[railQueue.SelectedIndex]); };
         railQueue.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter && railQueue.SelectedIndex >= 0 && railQueue.SelectedIndex < railQueueIndices.Count) { SelectQueue(railQueueIndices[railQueue.SelectedIndex]); e.Handled = true; } };
         nowRail.Controls.AddRange([railHeading, railCover, railQueueOpen, railQueueClose, railQueue, railEmpty]);
-        nowRail.Resize += (_, _) => LayoutNowRail(); LayoutNowRail();
+        nowRail.Resize += (_, _) => { LayoutNowRail(); if (queueAnimating) SetQueueReveal(queueReveal); }; LayoutNowRail();
     }
     void ToggleQueueDrawer()
     {
@@ -44,14 +44,12 @@ public sealed partial class MainWindow
         double from = nowRail.Visible ? queueReveal : 0;
         double target = queueDrawerOpen ? 1 : 0;
         queueAnimating = true;
-        // Arrange the final page once. Changing the panel width on every frame
-        // repeatedly resized the table, rebuilt backgrounds and delayed ticks.
-        SuspendLayout(); main.SuspendLayout(); nowRail.SuspendLayout();
-        try { LayoutChrome(); }
-        finally { nowRail.ResumeLayout(true); main.ResumeLayout(true); ResumeLayout(true); }
-        layoutAlbumShelf?.Invoke();
+        // The drawer overlays the library. Revealing it must not shrink the
+        // table or shelf and synchronously rebuild the backdrop underneath.
+        SetQueueReveal(from);
+        LayoutQueueDrawer();
         queueMotion.Run(170, progress => SetQueueReveal(from + (target - from) * progress),
-            () => { queueAnimating = false; LayoutChrome(); ClearQueueRegion(); if (queueDrawerOpen) railQueue.Focus(); });
+            () => { queueAnimating = false; LayoutQueueDrawer(); ClearQueueRegion(); if (queueDrawerOpen) railQueue.Focus(); });
     }
     void SetQueueReveal(double value)
     {
@@ -61,7 +59,32 @@ public sealed partial class MainWindow
         nowRail.Region = new Region(new Rectangle(nowRail.Width - width, 0, width, nowRail.Height));
         previous?.Dispose();
     }
-    void ClearQueueRegion() { var previous = nowRail.Region; nowRail.Region = null; previous?.Dispose(); }
+    void ClearQueueRegion()
+    {
+        if (nowRail.Region is not { } previous) return;
+        nowRail.Region = null;
+        previous.Dispose();
+    }
+
+    void LayoutQueueDrawer()
+    {
+        bool show = (queueDrawerOpen || queueAnimating) && !immersiveVideo && !full;
+        queueShortcut.Selected = queueDrawerOpen;
+        if (!show)
+        {
+            if (nowRail.Visible) nowRail.Hide();
+            return;
+        }
+
+        int width = Math.Min((int)(300 * (dpiReady ? dpiFactor : 1)), Math.Max(1, ClientSize.Width - nav.Width));
+        int height = Math.Max(1, ClientSize.Height - playerBar.Height);
+        nowRail.SetBounds(ClientSize.Width - width, 0, width, height);
+        if (!nowRail.Visible)
+        {
+            nowRail.BringToFront();
+            nowRail.Show();
+        }
+    }
     void StopQueueMotion() { queueMotion?.Stop(); queueAnimating = false; queueReveal = queueDrawerOpen ? 1 : 0; ClearQueueRegion(); }
     void AnimateHeading()
     {

@@ -338,7 +338,6 @@ public sealed partial class MainWindow : Form
             string route = item.AccessibleName ?? item.Text;
             item.Selected = route == page || page is "正在播放" or "播放队列" && route == (player.Current?.Kind == "video" ? "视频库" : "音乐库");
         }
-        LayoutChrome();
         thumbs.Cancel();
         thumbs.Dispose();
         thumbs = new();
@@ -397,7 +396,8 @@ public sealed partial class MainWindow : Form
         }
         }
         finally { content.ResumeLayout(); }
-        UpdateNowRail(); LayoutChrome(); layoutAlbumShelf?.Invoke();
+        using (UiPerformance.Measure("render_chrome", page)) { UpdateNowRail(); LayoutChrome(); }
+        using (UiPerformance.Measure("render_arrange", page)) layoutAlbumShelf?.Invoke();
         SyncVideoPresentation();
         }
         finally
