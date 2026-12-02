@@ -5,7 +5,7 @@ namespace LocalMedia;
 
 public sealed partial class Store
 {
-    internal void SaveLyrics(Media media, SavedLyrics? lyrics) => UpdateLyrics(media, lyrics, 0);
+    internal void SaveLyrics(Media media, SavedLyrics? lyrics) => UpdateLyrics(media, lyrics, media.LyricsDelayMilliseconds);
 
     internal void AdjustLyrics(Media media, int delayMilliseconds) => UpdateLyrics(media, media.DownloadedLyrics, delayMilliseconds);
 

@@ -87,7 +87,7 @@ public sealed class Media
     {
         get; set;
     }
-    public string SubCodepage {get;set;} = "gb18030";
+    public string SubCodepage {get;set;} = "auto";
     public List<string> ExternalSubtitles {get;set;} = [];
     public string Audio { get; set; } = "auto"; public string Subtitle { get; set; } = "auto";
     public double SubDelay
@@ -185,7 +185,9 @@ public sealed class AppState
     public bool PeriodicScan {get;set;}=true;
     public bool CloseToTray {get;set;}
     public bool WatchFolders {get;set;}=true;
-    public bool OnlineArtwork { get; set; } = true;
+    public bool OnlineArtwork { get; set; }
+    public bool OnlineArtworkConsent { get; set; }
+    internal bool ArtworkEnabled => OnlineArtwork && OnlineArtworkConsent;
     public bool OverrideAss
     {
         get; set;
@@ -538,9 +540,24 @@ public sealed partial class Store : IDisposable
     {
         if (System.IO.Path.GetFullPath(file).Equals(System.IO.Path.Combine(DirectoryPath, "library.db"), StringComparison.OrdinalIgnoreCase))
             throw new IOException("请选择其他备份文件名");
-        Save();
+        string output = System.IO.Path.GetFullPath(file);
+        string stage = output + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            WriteBackup(stage);
+            ValidateBackup(stage);
+            File.Move(stage, output, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(stage); } catch (IOException) { }
+        }
+    }
+    void WriteBackup(string file)
+    {
         lock (gate)
         {
+            Save();
             using var dest = Connect(file);
             dest.Open();
             db.BackupDatabase(dest);
@@ -635,12 +652,7 @@ public static class Scanner
     }
     public static string Text(string path)
     {
-        var b = File.ReadAllBytes(path);
-        try
-        {
-            return new UTF8Encoding(false, true).GetString(b).TrimStart('\uFEFF');
-        }
-        catch { return Encoding.GetEncoding(936).GetString(b); }
+        return MediaText.Decode(File.ReadAllBytes(path), System.IO.Path.GetFullPath(path));
     }
     public static List<Media> Cue(string path)
     {
@@ -648,6 +660,7 @@ public static class Scanner
         var indexed = new HashSet<Media>();
         string audio = "", album = "", artist = "";
         Media? current = null;
+        var sources = new Dictionary<string, Media>(StringComparer.OrdinalIgnoreCase);
         foreach (string raw in Text(path).Split('\n'))
         {
             string line = raw.Trim();
@@ -661,7 +674,13 @@ public static class Scanner
             if (match.Success)
             {
                 if (string.IsNullOrWhiteSpace(audio)) throw new InvalidDataException("CUE 曲目缺少 FILE，未更新已有曲目。");
-                current = File.Exists(audio) ? Read(audio) : new Media { Path = audio };
+                if (!sources.TryGetValue(audio, out var source))
+                {
+                    source = File.Exists(audio) ? Read(audio) : new Media { Path = audio };
+                    sources.Add(audio, source);
+                }
+                current = source.Snapshot();
+                current.Id = Guid.NewGuid().ToString("N");
                 current.Cue = System.IO.Path.GetFullPath(path);
                 current.Track = uint.Parse(match.Groups[1].Value);
                 current.Album = album;
@@ -712,7 +731,10 @@ public static class Scanner
         }
         return result;
     }
-    public static async Task Scan(Store store, string root, IProgress<string> progress, CancellationToken cancel)
+    public static Task Scan(Store store, string root, IProgress<string> progress, CancellationToken cancel) =>
+        Scan(store, root, progress, cancel, null);
+
+    internal static async Task Scan(Store store, string root, IProgress<string> progress, CancellationToken cancel, IProgress<List<VideoRelink>>? relinks)
     {
         await Task.Run(() =>
         {
@@ -720,11 +742,20 @@ public static class Scanner
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
             var batch = new List<Media>();
             var opts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+            var paths = new List<string>();
+            foreach (string path in Directory.EnumerateFiles(root, "*", opts))
+            {
+                cancel.ThrowIfCancellationRequested();
+                paths.Add(path);
+            }
+            var moved = store.ReconcileScannedVideoMoves(root, known.Values, paths, cancel);
+            if (moved.Count > 0) relinks?.Report(moved);
+            known = known.Values.ToDictionary(item => item.Path, StringComparer.OrdinalIgnoreCase);
             bool commitFailed = false;
             void Flush() { if (batch.Count == 0) return; try { store.Upsert(batch); batch.Clear(); } catch { commitFailed = true; throw; } }
             try
             {
-                foreach (var path in Directory.EnumerateFiles(root, "*", opts))
+                foreach (var path in paths)
                 {
                     cancel.ThrowIfCancellationRequested();
                     try

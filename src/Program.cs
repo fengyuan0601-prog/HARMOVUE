@@ -19,6 +19,21 @@ static class Program
         {
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
             Diagnostics.TraceUi(data, "encodings ready");
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (_, eventArgs) =>
+            {
+                Diagnostics.Log(data, eventArgs.Exception);
+                MessageBox.Show("操作遇到错误。详细信息已记录，可重试或重新启动 HARMOVUE。", "HARMOVUE");
+            };
+            AppDomain.CurrentDomain.UnhandledException += (_, eventArgs) =>
+            {
+                if (eventArgs.ExceptionObject is Exception failure) Diagnostics.Log(data, failure);
+            };
+            TaskScheduler.UnobservedTaskException += (_, eventArgs) =>
+            {
+                Diagnostics.Log(data, eventArgs.Exception);
+                eventArgs.SetObserved();
+            };
             ApplicationConfiguration.Initialize();
             Diagnostics.TraceUi(data, "WinForms ready");
             if (args.Contains("--test-search")) { SearchTest.Run(data); return; }

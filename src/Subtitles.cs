@@ -36,8 +36,12 @@ public static class Subtitles
     public static string Prepare(string source, string codepage, string cache, out IDisposable lease)
     {
         lease = new SourceLease();
-        if (!text.Contains(Path.GetExtension(source)) || codepage == "auto") return source;
-        if (new FileInfo(source).Length > 20 * 1024 * 1024) throw new IOException("字幕文件超过 20 MiB，请检查是否选错文件；也可选择自动编码直接交给播放内核读取。");
+        if (!text.Contains(Path.GetExtension(source))) return source;
+        if (new FileInfo(source).Length > 20 * 1024 * 1024)
+        {
+            if (codepage == "auto") return source;
+            throw new IOException("字幕文件超过 20 MiB，请检查是否选错文件。");
+        }
         byte[] bytes = File.ReadAllBytes(source);
         string value;
         if (bytes.AsSpan().StartsWith(new byte[] { 0xff, 0xfe }) || bytes.AsSpan().StartsWith(new byte[] { 0xfe, 0xff }) || bytes.AsSpan().StartsWith(new byte[] { 0, 0, 0xfe, 0xff }))
@@ -51,8 +55,24 @@ public static class Subtitles
             try { _ = new UTF8Encoding(false, true).GetString(bytes); return source; }
             catch (DecoderFallbackException) { }
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-            var encoding = Encoding.GetEncoding(codepage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
-            value = encoding.GetString(bytes);
+            if (codepage == "auto")
+            {
+                var tokens = Path.GetFileNameWithoutExtension(source).Split('.');
+                string hint = tokens.LastOrDefault(token => token.ToLowerInvariant() is "cht" or "zh-tw" or "jpn" or "ja" or "chs" or "zh-cn")?.ToLowerInvariant() ?? "";
+                int preferred = hint switch { "cht" or "zh-tw" => 950, "jpn" or "ja" => 932, "chs" or "zh-cn" => 54936, _ => 0 };
+                try
+                {
+                    value = preferred == 0 ? MediaText.Decode(bytes)
+                        : Encoding.GetEncoding(preferred, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback).GetString(bytes);
+                }
+                catch (DecoderFallbackException) { value = MediaText.Decode(bytes); }
+                if (value.Contains('\0')) return source;
+            }
+            else
+            {
+                var encoding = Encoding.GetEncoding(codepage, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+                value = encoding.GetString(bytes);
+            }
         }
         string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(source) + "|" + File.GetLastWriteTimeUtc(source).Ticks + "|" + bytes.Length + "|" + codepage)));
         string dest = Path.Combine(cache, "sub-" + key + Path.GetExtension(source));

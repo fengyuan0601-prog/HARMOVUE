@@ -29,6 +29,31 @@ static class LibraryDataTest
             string cached = Subtitles.Prepare(path, "gb18030", Path.Combine(data, "cache"));
             Check(File.ReadAllText(cached, new UTF8Encoding(false, true)) == subtitle && before.SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))), "BOM subtitle normalized, source unchanged: " + encoding.WebName);
         }
+        foreach (var (name, code, caption) in new[] { ("native.cht", 950, "這是繁體中文字幕"), ("native.jpn", 932, "これは日本語の字幕です"), ("western", 1252, "Café – déjà vu") })
+        {
+            string source = Path.Combine(fixture, name + ".srt");
+            string contents = "1\n00:00:00,000 --> 00:00:03,000\n" + caption + "\n";
+            File.WriteAllText(source, contents, Encoding.GetEncoding(code));
+            string cached = Subtitles.Prepare(source, "auto", Path.Combine(data, "cache"));
+            Check(File.ReadAllText(cached, new UTF8Encoding(false, true)) == contents, "automatic subtitle encoding preserves text: " + name);
+        }
+        foreach (var (name, encoding, album) in new (string, Encoding, string)[]
+        {
+            ("utf16", new UnicodeEncoding(false, true), "光的名字"),
+            ("big5", Encoding.GetEncoding(950), "葉惠美"),
+            ("sjis", Encoding.GetEncoding(932), "オートマティック")
+        })
+        {
+            string cue = Path.Combine(fixture, name + ".cue");
+            string fileName = album + ".wav";
+            File.WriteAllText(Path.Combine(fixture, fileName), "synthetic source path");
+            File.WriteAllText(cue, $"TITLE \"{album}\"\nFILE \"{fileName}\" WAVE\n TRACK 01 AUDIO\n TITLE \"{album}\"\n INDEX 01 00:00:00\n", encoding);
+            var track = Scanner.Cue(cue).Single();
+            Check(track.Album == album && track.Title == album && track.Path == Path.Combine(fixture, fileName),
+                "CUE resolves tagged source and title in " + name);
+        }
+        var modern = LocalLyrics.Parse("[00:12:50]<00:12.50>一句歌词", true, true, default);
+        Check(modern.Lines.Single() == (12.5, "一句歌词"), "LRC accepts colon fractions and strips inline timestamps");
         string playlist = Path.Combine(fixture, "mixed.m3u8");
         string offlineAudio = Path.Combine(fixture, "离线歌曲.flac"), offlineVideo = Path.Combine(fixture, "离线影片.mkv");
         string uriAudio = Path.Combine(fixture, "file uri.mp3");
@@ -80,6 +105,27 @@ static class LibraryDataTest
             Check(named.SchemaVersion == 2, "database path containing semicolon handled as literal path");
         using (var unlocked = new FileStream(Path.Combine(data, "complete.db"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Check(unlocked.Length > 0, "exported/restored backup released for exclusive access");
+        using (var types = new Store(Path.Combine(data, "changed-type")))
+        {
+            var recording = new Media { Path = Path.Combine(data, "recording.mp4"), Title = "Original music" };
+            var song = new Media { Path = Path.Combine(data, "song.flac"), Title = "Retained music" };
+            types.Upsert([recording, song]);
+            types.SaveLyrics(recording, new SavedLyrics("[00:01.00]Recorded", true));
+            types.AdjustLyrics(recording, 450);
+            types.State.Lists.Add(new MediaList { Name = "Liked", Items = [recording.Id, song.Id] });
+            types.State.Music.Queue = [recording.Id, song.Id, song.Id];
+            types.State.Music.Index = 2;
+            types.State.Music.History = [0, 1];
+            types.Upsert([new Media { Path = recording.Path, Kind = "video", Title = "Now video" }]);
+            var backup = Path.Combine(data, "changed-type.db");
+            types.Backup(backup);
+            types.ValidateBackup(backup);
+            int skipped = types.Restore(backup);
+            Check(skipped == 2 && types.State.Lists[0].Items.SequenceEqual([song.Id]) && types.State.Music.Queue.SequenceEqual([song.Id, song.Id])
+                && types.State.Music.Index == 1 && types.State.Music.History.SequenceEqual([0])
+                && types.FindById(recording.Id) is { DownloadedLyrics.Timed: true, LyricsDelayMilliseconds: 450 },
+                "a type change survives export and restoration without losing valid occurrences, history or lyrics calibration");
+        }
         LyricsVideoLibraryTest.Run(data, Check);
         ArtworkAuditTest.Run(data, Check);
         results.Add("Data/file-service checks only; no GUI, physical audio or picture claim.");

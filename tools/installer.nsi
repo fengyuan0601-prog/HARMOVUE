@@ -1,4 +1,4 @@
-Unicode true
+﻿Unicode true
 ; SPDX-License-Identifier: GPL-3.0-or-later
 ; Configure compression before includes that embed the System plugin.
 SetCompressor zlib
@@ -7,7 +7,7 @@ AllowSkipFiles off
 !include "MUI2.nsh"
 !include "KeepIdenticalNative.nsh"
 !ifndef APP_VERSION
- !define APP_VERSION "1.1.0-rc.5"
+ !define APP_VERSION "1.1.0-rc.6"
 !endif
 !ifndef PAYLOAD_DIR
  !define PAYLOAD_DIR "..\release\portable"
@@ -32,7 +32,7 @@ UninstallIcon "..\brand\assets\icon\harmovue-app.ico"
 !else
  OutFile "..\release\HARMOVUE-${APP_VERSION}-win-x64-Setup.exe"
 !endif
-InstallDir "E:\Codex\Programs\LocalMedia"
+InstallDir "$LOCALAPPDATA\Programs\HARMOVUE"
 !ifndef LOCALMEDIA_TEST_INSTALLER
 InstallDirRegKey HKCU "Software\LocalMedia" "InstallDir"
 !endif
@@ -51,7 +51,14 @@ Section "HARMOVUE"
  StrCmp $InstallCheckOnly 1 0 +3
  SetErrorLevel 0
  Quit
+ ClearErrors
  SetOutPath "$INSTDIR"
+ IfErrors 0 lm_copy_payload
+ IfSilent +2
+ MessageBox MB_OK|MB_ICONEXCLAMATION "无法创建安装目录。请选择一个可写的文件夹。"
+ SetErrorLevel 5
+ Quit
+ lm_copy_payload:
  File /r /x libmpv-2.dll /x e_sqlite3.dll "${PAYLOAD_DIR}\*.*"
  !insertmacro KeepIdenticalNative "${PAYLOAD_DIR}\libmpv-2.dll" "libmpv-2.dll" "${MPV_SHA256}"
  !insertmacro KeepIdenticalNative "${PAYLOAD_DIR}\e_sqlite3.dll" "e_sqlite3.dll" "${SQLITE_SHA256}"
@@ -218,7 +225,11 @@ Section "Uninstall"
  DeleteRegValue HKCU "Software\Classes\.rmvb\OpenWithProgids" "LocalMedia.Media"
  DeleteRegValue HKCU "Software\Classes\.m4v\OpenWithProgids" "LocalMedia.Media"
  DeleteRegValue HKCU "Software\Classes\.cue\OpenWithProgids" "LocalMedia.Media"
- DeleteRegKey HKCU "Software\LocalMedia"
+ WriteRegStr HKCU "Software\LocalMedia" "LastInstallDir" "$INSTDIR"
+ DeleteRegValue HKCU "Software\LocalMedia" "InstallDir"
+ DeleteRegKey HKCU "Software\LocalMedia\Capabilities"
+ IfSilent +2
+ MessageBox MB_OK|MB_ICONINFORMATION "HARMOVUE 已卸载。资料库和设置保留在：$\r$\n$INSTDIR\Data"
  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalMedia"
  DeleteRegKey HKCU "Software\Classes\LocalMedia.Media"
  DeleteRegKey HKCU "Software\Classes\Applications\LocalMedia.exe"

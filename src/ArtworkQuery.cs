@@ -29,6 +29,7 @@ internal sealed record ArtworkQuery(string Title, string Artist, int Year, bool 
         if (name.Length == 0 || recordingName.IsMatch(name) || media.Category == "家庭视频") return null;
         Match episodeMatch = episode.Match(name), releaseMatch = release.Match(name);
         bool series = media.Category == "剧集" || episodeMatch.Success;
+        if (media.Category is not ("电影" or "剧集" or "纪录片") && !episodeMatch.Success && !releaseMatch.Success) return null;
         if (episodeMatch.Success) name = name[..episodeMatch.Index];
         if (releaseMatch.Success && releaseMatch.Index < name.Length) name = name[..releaseMatch.Index];
         name = name.Trim(' ', '.', '-', '_');
@@ -38,7 +39,7 @@ internal sealed record ArtworkQuery(string Title, string Artist, int Year, bool 
             year = parsed;
             name = name[..date.Index].TrimEnd(' ', '.', '-', '_');
         }
-        if (name.Contains('_') || name.Count(c => c == '.') > 1) name = name.Replace('_', ' ').Replace('.', ' ');
+        if (name.Contains('_') || name.Contains('.')) name = name.Replace('_', ' ').Replace('.', ' ');
         return name.Length > 0 && (name.Any(char.IsLetter) || name.Length <= 4 && name.All(char.IsAsciiDigit)) ? new(name, "", year, true, series) : null;
     }
 

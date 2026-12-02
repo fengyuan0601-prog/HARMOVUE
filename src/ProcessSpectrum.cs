@@ -13,8 +13,15 @@ sealed class ProcessSpectrum : IDisposable
     const uint Flags = 0x00020000 | 0x00040000 | 0x80000000;
     readonly CancellationTokenSource stop = new();
     readonly Task worker;
-    float[] bands = new float[BandCount];
+    static readonly float[] silentBands = new float[BandCount];
+    float[] bands = silentBands;
     Exception? error;
+    int generation;
+    internal void Clear()
+    {
+        Interlocked.Increment(ref generation);
+        Volatile.Write(ref bands, silentBands);
+    }
     public float[] Bands => Volatile.Read(ref bands);
     public bool Failed => Volatile.Read(ref error) != null;
     internal Task Completion => worker;
@@ -84,13 +91,24 @@ sealed class ProcessSpectrum : IDisposable
         var samples = new short[Size * 4];
         var frame = new Complex[Size];
         var window = Enumerable.Range(0, Size).Select(i => .5 - .5 * Math.Cos(2 * Math.PI * i / (Size - 1))).ToArray();
-        int cursor = 0;
+        int cursor = 0, observedGeneration = Volatile.Read(ref generation);
         while (!token.IsCancellationRequested)
         {
-            if (WaitHandle.WaitAny(waits, 200) != 0) continue;
+            if (WaitHandle.WaitAny(waits, 150) != 0)
+            {
+                cursor = 0;
+                Volatile.Write(ref bands, silentBands);
+                continue;
+            }
             Check(capture.GetNextPacketSize(out uint remaining));
             while (remaining > 0 && !token.IsCancellationRequested)
             {
+                int requestedGeneration = Volatile.Read(ref generation);
+                if (requestedGeneration != observedGeneration)
+                {
+                    observedGeneration = requestedGeneration;
+                    cursor = 0;
+                }
                 Check(capture.GetBuffer(out IntPtr data, out uint count, out uint flags, out _, out _));
                 try
                 {
@@ -105,7 +123,8 @@ sealed class ProcessSpectrum : IDisposable
                         frame[cursor] = silent ? Complex.Zero :
                             new Complex(samples[2 * i], samples[2 * i + 1]) * (window[cursor] / 32768);
                         if (++cursor != Size) continue;
-                        Volatile.Write(ref bands, Analyse(frame));
+                        var next = Analyse(frame);
+                        if (Volatile.Read(ref generation) == observedGeneration) Volatile.Write(ref bands, next);
                         cursor = 0;
                     }
                 }

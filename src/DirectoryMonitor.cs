@@ -106,13 +106,15 @@ public sealed class DirectoryMonitor : IDisposable
         string extension = Path.GetExtension(e.FullPath).ToLowerInvariant();
         string old = e is RenamedEventArgs renamed ? Path.GetExtension(renamed.OldFullPath).ToLowerInvariant() : "";
         bool media = Scanner.Extensions.Contains(extension), oldMedia = Scanner.Extensions.Contains(old);
-        if (extension.Length != 0 && !media && !oldMedia && extension is not (".cue" or ".jpg" or ".jpeg" or ".png") && old != ".cue") return;
+        bool directory = e.ChangeType != WatcherChangeTypes.Changed && Directory.Exists(e.FullPath);
+        bool unknownRemoval = e.ChangeType == WatcherChangeTypes.Deleted && !media && extension is not (".cue" or ".jpg" or ".jpeg" or ".png");
+        if (!directory && !unknownRemoval && extension.Length != 0 && !media && !oldMedia && extension is not (".cue" or ".jpg" or ".jpeg" or ".png") && old != ".cue") return;
         lock (gate)
         {
             if (disposed || sender is FileSystemWatcher watch && !wanted.Contains(watch.Path, StringComparer.OrdinalIgnoreCase)) return;
-            if (changedPaths.Count >= 4096 || extension.Length == 0) fullCheck = true;
+            if (changedPaths.Count >= 4096 || extension.Length == 0 || directory || unknownRemoval) fullCheck = true;
             else if (media) changedPaths.Add(e.FullPath);
-            if (e is RenamedEventArgs moved && oldMedia)
+            if (!directory && e is RenamedEventArgs moved && oldMedia)
             {
                 if (changedPaths.Count < 4096) changedPaths.Add(moved.OldFullPath);
                 if (media && renames.Count < 2048) renames.Add(new(moved.OldFullPath, moved.FullPath));

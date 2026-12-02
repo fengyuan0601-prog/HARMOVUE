@@ -66,9 +66,14 @@ sealed class MusicAtmosphere : GlassCanvas
 
     public void UpdateEffects(bool pure, bool playing, int rainLevel, bool showSpectrum, string? mediaId)
     {
-        if (track != mediaId || showSpectrum != requestedSpectrum)
+        if (track != mediaId)
         {
-            track = mediaId; StopSpectrum(); spectrumUnavailable = false;
+            track = mediaId;
+            spectrum?.Clear();
+        }
+        if (showSpectrum != requestedSpectrum)
+        {
+            StopSpectrum(); spectrumUnavailable = false;
         }
         rainLevel = Math.Clamp(rainLevel, 0, 3);
         bool changed = clean != pure || running != playing || rain != rainLevel || requestedSpectrum != showSpectrum;

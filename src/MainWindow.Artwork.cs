@@ -61,7 +61,7 @@ public sealed partial class MainWindow
     void ArtworkNetworkChanged(object? sender, NetworkAvailabilityEventArgs args)
     {
         if (!args.IsAvailable || !IsHandleCreated || IsDisposed) return;
-        try { BeginInvoke(() => { if (!shuttingDown && store.State.OnlineArtwork) { artwork.NetworkRestored(); RefreshArtwork(); } }); }
+        try { BeginInvoke(() => { if (!shuttingDown && store.State.ArtworkEnabled) { artwork.NetworkRestored(); RefreshArtwork(); } }); }
         catch (InvalidOperationException) { }
     }
 

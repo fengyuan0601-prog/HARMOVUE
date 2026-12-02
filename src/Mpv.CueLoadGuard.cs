@@ -150,13 +150,7 @@ public sealed partial class Mpv
                     memory.Write(buffer, 0, read);
                 }
                 byte[] bytes = memory.ToArray();
-                string document;
-                try { document = new System.Text.UTF8Encoding(false, true).GetString(bytes).TrimStart('\uFEFF'); }
-                catch (System.Text.DecoderFallbackException)
-                {
-                    System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
-                    document = System.Text.Encoding.GetEncoding(936).GetString(bytes);
-                }
+                string document = MediaText.Decode(bytes, expected.Sheet);
                 var tracks = new List<(uint Track, string Path, double Start)>();
                 string audio = ""; uint? track = null; bool indexed = false;
                 foreach (string raw in document.Split('\n'))

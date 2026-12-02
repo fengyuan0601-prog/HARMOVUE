@@ -14,7 +14,7 @@ public sealed partial class Store
         + "CREATE INDEX media_kind ON media(json_extract(body,'$.Kind'));"
         + "INSERT INTO migration_history VALUES(2,strftime('%Y-%m-%dT%H:%M:%fZ','now'));PRAGMA user_version=2;";
 
-    sealed record RestoredData(List<Media> Media, AppState State);
+    sealed record RestoredData(List<Media> Media, AppState State, int SkippedReferences);
     public void ValidateBackup(string file) => ReadBackup(file);
 
     RestoredData ReadBackup(string file)
@@ -52,8 +52,8 @@ public sealed partial class Store
                 state = JsonSerializer.Deserialize<AppState>(rows.GetString(1)) ?? throw new InvalidDataException("备份的设置为空。");
                 if (rows.Read()) throw new InvalidDataException("备份的设置重复。");
             }
-            ValidateState(state, media.ToDictionary(m => m.Id, StringComparer.Ordinal));
-            return new(media, state);
+            int skipped = ValidateState(state, media.ToDictionary(m => m.Id, StringComparer.Ordinal));
+            return new(media, state, skipped);
         }
         catch (Exception error) when (error is JsonException or SqliteException or ArgumentException or InvalidOperationException or OverflowException)
         {
@@ -119,35 +119,65 @@ public sealed partial class Store
             || !Nonnegative(item.Duration) || !Nonnegative(item.Start) || item.End is double end && (!Nonnegative(end) || end <= item.Start)
             || !Nonnegative(item.Position) || !Nonnegative(item.WatchedSeconds) || !double.IsFinite(item.SubDelay) || !double.IsFinite(item.AudioDelay)
             || item.Rate < 0 || item.Bits < 0 || item.Channels < 0 || item.Width < 0 || item.Height < 0 || item.Size < 0
-            || item.DownloadedLyrics is { } lyrics && (item.Kind != "music" || !lyrics.IsValid())
+            || item.DownloadedLyrics is { } lyrics && !lyrics.IsValid()
             || item.LyricsDelayMilliseconds is < -SavedLyrics.MaximumAdjustmentMilliseconds or > SavedLyrics.MaximumAdjustmentMilliseconds
             || item.ExternalSubtitles == null || item.ExternalSubtitles.Any(path => !ValidPath(path))
             || item.Bookmarks == null || item.Bookmarks.Any(value => !Nonnegative(value)))
             throw new InvalidDataException("备份的媒体记录不完整或数值无效。");
     }
-    static void ValidateState(AppState state, Dictionary<string, Media> media)
+    static int ValidateState(AppState state, Dictionary<string, Media> media)
     {
         CheckStrings(state);
         if (state.Roots == null || state.Roots.Any(root => root == null || !ValidPath(root.Path))
             || state.Lists == null || state.Lists.Any(list => list == null || list.Name == null || list.Items == null
-                || list.Items.Any(id => id == null || !media.TryGetValue(id, out var item) || (item.Kind == "video") != list.Video))
+                || list.Items.Any(id => id == null || !media.ContainsKey(id)))
             || state.Music == null || state.Video == null || state.Shortcuts == null || state.Shortcuts.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value == null)
             || state.Active is not ("music" or "video") || state.Repeat is not ("off" or "one" or "all") || state.Theme is not ("dark" or "light")
             || state.Volume is < 0 or > 100 || !double.IsFinite(state.SubtitleSize) || state.SubtitleSize is <= 0 or > 1000
             || !double.IsFinite(state.SubtitlePosition) || state.SubtitlePosition is < 0 or > 100)
             throw new InvalidDataException("备份的设置、歌单或目录记录无效。");
-        CheckSession(state.Music, "music"); CheckSession(state.Video, "video");
-        void CheckSession(Session session, string kind)
+        CheckSession(state.Music); CheckSession(state.Video);
+        int skipped = 0;
+        foreach (var list in state.Lists)
+            skipped += list.Items.RemoveAll(id => (media[id].Kind == "video") != list.Video);
+        return skipped + CleanSession(state.Music, "music") + CleanSession(state.Video, "video");
+
+        int CleanSession(Session session, string kind)
+        {
+            if (session.Queue.All(id => media[id].Kind == kind)) return 0;
+            var indexes = new Dictionary<int, int>();
+            var retained = new List<string>();
+            for (int i = 0; i < session.Queue.Count; i++)
+            {
+                string id = session.Queue[i];
+                if (media[id].Kind != kind) continue;
+                indexes.Add(i, retained.Count);
+                retained.Add(id);
+            }
+            int removed = session.Queue.Count - retained.Count;
+            if (indexes.TryGetValue(session.Index, out int index)) session.Index = index;
+            else
+            {
+                session.Index = indexes.Where(pair => pair.Key > session.Index).Select(pair => pair.Value)
+                    .DefaultIfEmpty(Math.Max(0, retained.Count - 1)).First();
+                session.Position = 0;
+            }
+            session.History = session.History.Where(indexes.ContainsKey).Select(i => indexes[i]).ToList();
+            session.Queue = retained;
+            return removed;
+        }
+
+        void CheckSession(Session session)
         {
             if (session.Queue == null || session.History == null || !Nonnegative(session.Position) || !double.IsFinite(session.Speed) || session.Speed is < .1 or > 16
                 || session.Index < 0 || (session.Queue.Count == 0 ? session.Index != 0 : session.Index >= session.Queue.Count)
                 || session.History.Any(index => index < 0 || index >= session.Queue.Count)
-                || session.Queue.Any(id => id == null || !media.TryGetValue(id, out var item) || item.Kind != kind))
+                || session.Queue.Any(id => id == null || !media.ContainsKey(id)))
                 throw new InvalidDataException("备份的播放队列或历史记录无效。");
         }
     }
 
-    public void Restore(string file)
+    public int Restore(string file)
     {
         // Never copy source SQLite objects into the live library. Only typed,
         // validated records enter a freshly created official schema.
@@ -170,7 +200,7 @@ public sealed partial class Store
             lock (gate)
             {
                 string rollback = System.IO.Path.Combine(DirectoryPath, $"before-restore-{DateTime.Now:yyyyMMdd-HHmmssfff}-{Guid.NewGuid():N}.db");
-                Backup(rollback);
+                WriteBackup(rollback);
                 try { staged.BackupDatabase(db); Load(); }
                 catch { using var original = Connect(rollback, SqliteOpenMode.ReadOnly); original.Open(); original.BackupDatabase(db); Load(); throw; }
             }
@@ -181,5 +211,6 @@ public sealed partial class Store
             foreach (string temporary in new[] { stage, stage + "-wal", stage + "-shm" })
                 try { if (File.Exists(temporary)) File.Delete(temporary); } catch (IOException) { }
         }
+        return restored.SkippedReferences;
     }
 }

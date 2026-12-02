@@ -7,6 +7,7 @@ public sealed partial class MainWindow
 {
     ImmersiveLyrics? immersiveLyrics;
     MusicAtmosphere? musicAtmosphere;
+    Action<Media>? updateImmersiveTrack;
     LyricsContent? activeLyrics;
     string lyricStatus = "";
     (string Id, string Path, SavedLyrics? Saved)? lyricKey;
@@ -18,12 +19,29 @@ public sealed partial class MainWindow
         musicAtmosphere = host;
         var cover = new CoverPictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = UiTheme.Elevated };
         cover.Paint += (_, e) => { if (cover.Image == null) UiTheme.Glyph(e.Graphics, UiTheme.Music, cover.ClientRectangle, UiTheme.Muted, 44); };
-        cover.ContextMenuStrip = Menu(media);
-        LoadCover(media, cover, () => host.SetCover(cover.Image));
-        cover.Disposed += (_, _) => cover.Image?.Dispose();
+        cover.Disposed += (_, _) => { cover.Image?.Dispose(); cover.ContextMenuStrip?.Dispose(); };
         var title = Caption(media.Title, 21, bold: true);
         var artist = Caption(media.Artist, 11, UiTheme.Muted);
-        tips.SetToolTip(title, media.Title);
+        updateImmersiveTrack = next =>
+        {
+            media = next;
+            lastNowId = next.Id;
+            title.Text = next.Title;
+            artist.Text = next.Artist;
+            tips.SetToolTip(title, next.Title);
+            cover.ContextMenuStrip?.Dispose();
+            cover.ContextMenuStrip = Menu(next);
+            var previous = cover.Image;
+            cover.Image = null;
+            previous?.Dispose();
+            host.SetCover(null);
+            LoadCover(next, cover, () => host.SetCover(cover.Image));
+            UpdateMusicExperience();
+        };
+        host.Disposed += (_, _) =>
+        {
+            if (ReferenceEquals(musicAtmosphere, host)) updateImmersiveTrack = null;
+        };
         var lyrics = new ImmersiveLyrics { Font = OwnedFont(13), BackColor = UiTheme.Surface };
         immersiveLyrics = lyrics;
         var follow = (UiButton)Button("回到当前", lyrics.Follow, 90, 32);
@@ -35,6 +53,7 @@ public sealed partial class MainWindow
             if (player.Current?.Id != media.Id || activeLyrics is not { } content) return;
             double position = time - content.Timeline(0, player.CurrentStart, media.LyricsDelayMilliseconds);
             double duration = player.CurrentDuration;
+            if (media.Cue.Length != 0 && !content.TrackRelative && (position < 0 || duration > 0 && position >= duration)) return;
             SeekPlayback(Math.Clamp(position, 0, duration > 0 ? duration : double.MaxValue));
         };
         var edit = (UiButton)Button("歌词", () => ShowLyrics(media), 82, 34);
@@ -78,7 +97,7 @@ public sealed partial class MainWindow
         host.BringToFront();
         LayoutMusic();
         lyrics.ShowContent(activeLyrics, lyricStatus);
-        UpdateMusicExperience();
+        updateImmersiveTrack(media);
         RefreshQueue();
     }
 

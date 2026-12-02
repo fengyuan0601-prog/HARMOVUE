@@ -24,6 +24,8 @@ public sealed partial class Playback
     int fillCursor;
     bool endTimerHeld;
     int? stagedEndedIndex;
+    int consecutiveOpenFailures;
+    bool queueAccessStopped;
     int? relinkedCurrentIndex;
 
     void ResetNativeQueue(IEnumerable<Media> queue)
@@ -32,6 +34,7 @@ public sealed partial class Playback
         nativeOrder.Clear(); logicalEntries.Clear(); nativeOccurrences.Clear();
         nativeAliases.Clear(); stagedEndedIndex = null; relinkedCurrentIndex = null;
         currentSource = null; currentEntry = null; currentPosition = 0; fillCursor = 0;
+        consecutiveOpenFailures = 0; queueAccessStopped = false;
     }
 
     void AddNative(int logical, double offset = 0, bool startIfEmpty = true)
@@ -76,16 +79,24 @@ public sealed partial class Playback
 
     void PumpNativeQueue()
     {
-        if (loading || nativeQueue.Count == 0 || fillCursor >= nativeQueue.Count) return;
+        if (queueAccessStopped || loading || nativeQueue.Count == 0 || fillCursor >= nativeQueue.Count) return;
         long started = Stopwatch.GetTimestamp();
         do { AddNative(fillCursor++); }
         while (fillCursor < nativeQueue.Count && Stopwatch.GetElapsedTime(started).TotalMilliseconds < 3);
         if (nativeOrder.Count == nativeQueue.Count) ApplyRepeatPolicy();
     }
 
-    public void SelectQueueIndex(int logical)
+    public void SelectQueueIndex(int logical) => SelectQueueIndex(logical, userInitiated: true);
+
+    void SelectQueueIndex(int logical, bool userInitiated)
     {
         if (logical < 0 || logical >= nativeQueue.Count) throw new ArgumentOutOfRangeException(nameof(logical));
+        if (userInitiated && queueAccessStopped)
+        {
+            StartSession(store.State.Active, false, logicalIndex: logical);
+            return;
+        }
+        if (userInitiated) consecutiveOpenFailures = 0;
         CancelPendingSeek();
         RestoreAfterEndTimer();
         bool paused = Engine.Get("pause") == "yes";
@@ -153,7 +164,7 @@ public sealed partial class Playback
 
     void ContinueStagedQueue()
     {
-        if (!Engine.PollDrained || !stagedEndedIndex.HasValue) return;
+        if (queueAccessStopped || !Engine.PollDrained || !stagedEndedIndex.HasValue) return;
         if (Engine.Get("idle-active") != "yes") { stagedEndedIndex = null; return; }
         int ended = stagedEndedIndex.Value; stagedEndedIndex = null;
         if (Current == null || StopAtEnd || endTimerHeld || Current.Kind == "video" && !store.State.AutoNext) return;
@@ -165,7 +176,7 @@ public sealed partial class Playback
         }
         // This is a native window exhaustion, not user activation. The saved
         // managed queue and its last actually-played history stay authoritative.
-        SelectQueueIndex(next);
+        SelectQueueIndex(next, userInitiated: false);
     }
 
     bool TryNativeEntry(out long id)

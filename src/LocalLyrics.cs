@@ -36,7 +36,8 @@ internal static class LocalLyrics
 {
     const int MaximumBytes = 2 * 1024 * 1024;
     static readonly SemaphoreSlim slots = new(2, 2);
-    static readonly Regex stamp = new(@"\[(\d{1,5}):(\d{1,2}(?:\.\d{1,5})?)\]", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+    static readonly Regex stamp = new(@"\[(\d{1,5}):(\d{1,2}(?:[.:]\d{1,5})?)\]", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+    static readonly Regex wordStamp = new(@"<\d{1,5}:\d{1,2}(?:[.:]\d{1,5})?>", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
     public static Task<LyricsContent> ReadTrackAsync(string mediaPath, SavedLyrics? downloaded, CancellationToken cancel) =>
         downloaded is { } saved && saved.IsValid()
             ? Task.Run(() => Parse(saved.Text, saved.Timed, trackRelative: true, cancel), cancel)
@@ -57,9 +58,9 @@ internal static class LocalLyrics
                     offsetMilliseconds = offset;
                     continue;
                 }
-                string caption = stamp.Replace(line, "").Trim();
+                string caption = wordStamp.Replace(stamp.Replace(line, ""), "").Trim();
                 foreach (Match match in stamp.Matches(line))
-                    if (int.TryParse(match.Groups[1].Value, out int minutes) && double.TryParse(match.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds))
+                    if (int.TryParse(match.Groups[1].Value, out int minutes) && double.TryParse(match.Groups[2].Value.Replace(':', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds))
                         lines.Add((minutes * 60 + seconds, caption));
             }
         if (offsetMilliseconds != 0)
@@ -88,13 +89,7 @@ internal static class LocalLyrics
                     if (bytes.Length + count > MaximumBytes) throw new IOException("歌词文件超过 2 MiB，无法显示。");
                     bytes.Write(buffer, 0, count);
                 }
-                byte[] raw = bytes.ToArray(); string text;
-                if (raw.Length >= 2 && (raw[0] == 0xff && raw[1] == 0xfe || raw[0] == 0xfe && raw[1] == 0xff))
-                    text = (raw[0] == 0xff ? Encoding.Unicode : Encoding.BigEndianUnicode).GetString(raw, 2, raw.Length - 2);
-                else
-                    try { text = new UTF8Encoding(false, true).GetString(raw).TrimStart('\uFEFF'); }
-                    catch (DecoderFallbackException) { text = Encoding.GetEncoding(936).GetString(raw); }
-                return Parse(text, timed: true, trackRelative: false, cancel);
+                return Parse(MediaText.Decode(bytes.ToArray()), timed: true, trackRelative: false, cancel);
             }
             finally { slots.Release(); }
         }, cancel);

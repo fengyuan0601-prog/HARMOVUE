@@ -77,7 +77,7 @@ public sealed partial class Mpv : IDisposable
             Option("prefetch-playlist", "no");
             Option("hwdec", "auto-safe");
             Option("sub-auto", "exact");
-            Option("sub-codepage", "gb18030");
+            Option("sub-codepage", "auto");
             Option("slang", "zh,chi,zho,eng");
             Option("subs-fallback","yes");
             Option("alang", "zh,chi,zho,eng");
@@ -544,10 +544,12 @@ public sealed partial class Playback : IDisposable
         bool skippedCue = id == 7 && eventEntry.HasValue && cueGuard?.ConsumeSkip(eventEntry.Value) == true;
         if (id is 7 or 8 && Current == null) return;
         int index = -1;
+        if (queueAccessStopped && id is 7 or 8) return;
         if (eventEntry.HasValue && !nativeOccurrences.TryGetValue(eventEntry.Value, out index)) return;
         if (id == 8 && index >= 0)
         {
             Diagnostics.TracePlayback("file loaded event received", Current?.Id ?? "", playbackGeneration);
+            consecutiveOpenFailures = 0;
             FileLoaded(index);
             if (currentEntry == eventEntry && Current != null)
                 Diagnostics.TracePlayback("file loaded", Current.Id, playbackGeneration);
@@ -566,6 +568,24 @@ public sealed partial class Playback : IDisposable
                 enginePropertyCache.Clear();
             }
             if (Engine.EndReason is 0 or 4 && index >= 0) stagedEndedIndex = index;
+            if ((error < 0 || skippedCue) && index >= 0 && store.State.Repeat == "all")
+            {
+                if (++consecutiveOpenFailures >= Math.Min(32, nativeQueue.Count))
+                {
+                    queueAccessStopped = true;
+                    stagedEndedIndex = null;
+                    loading = false;
+                    desiredPaused = true;
+                    enginePropertyCache.Clear();
+                    CancelPendingSeek();
+                    Safe(() => Engine.Command("stop"));
+                    Safe(() => Engine.Set("pause", "yes"));
+                    Error = "队列中的文件暂时无法播放。请检查媒体位置后重试。";
+                    Failed?.Invoke(Error);
+                    Changed?.Invoke();
+                }
+                return;
+            }
             if (skippedCue && index == Session.Index && currentEntry == eventEntry)
             {
                 Error = "CUE 文件已变更或离线，请重新扫描后播放。";
@@ -759,7 +779,7 @@ public sealed partial class Playback : IDisposable
             Resume(store.State.Active);
             return;
         }
-        if (!loading && Engine.Get("idle-active") == "yes")
+        if (queueAccessStopped || !loading && Engine.Get("idle-active") == "yes")
         {
             StartSession(Current.Kind, false);
             return;
@@ -775,12 +795,12 @@ public sealed partial class Playback : IDisposable
     public double CurrentDuration => currentSource is { } source
         ? source.End.HasValue ? Math.Max(0, source.End.Value - source.Start) : source.Duration > 0 ? source.Duration : Current?.Duration ?? 0
         : Current?.Duration ?? 0;
-    void StartSession(string kind, bool resume, double? positionOverride = null, bool paused = false, string? preparedFormat = null)
+    void StartSession(string kind, bool resume, double? positionOverride = null, bool paused = false, string? preparedFormat = null, int? logicalIndex = null)
     {
         var session = kind == "video" ? store.State.Video : store.State.Music;
         if (session.Queue.Count == 0)
             return;
-        int selectedIndex = Math.Clamp(session.Index, 0, session.Queue.Count - 1);
+        int selectedIndex = Math.Clamp(logicalIndex ?? session.Index, 0, session.Queue.Count - 1);
         var media = store.Media.ToDictionary(m => m.Id);
         var list = new List<Media>();
         var indexMap = new Dictionary<int, int>();
@@ -790,8 +810,13 @@ public sealed partial class Playback : IDisposable
             indexMap[oldIndex] = list.Count;
             list.Add(item); // Retain duplicate occurrences and offline future entries.
         }
+        if (list.Count == 0) throw new FileNotFoundException("保存的队列中已没有匹配的媒体，请从资料库重新选择。");
         if (!indexMap.TryGetValue(selectedIndex, out int restoredIndex))
-            throw new FileNotFoundException("保存队列中的当前项目已不在媒体库，请从库中重新选择。");
+        {
+            restoredIndex = indexMap.Where(pair => pair.Key > selectedIndex).Select(pair => pair.Value).DefaultIfEmpty(list.Count - 1).First();
+            resume = false;
+            positionOverride = null;
+        }
         var history = session.History.Where(indexMap.ContainsKey).Select(i => indexMap[i]).ToList();
         StartQueue(list, restoredIndex, resume, history, positionOverride, paused, preparedFormat);
     }
@@ -804,15 +829,6 @@ public sealed partial class Playback : IDisposable
             Session.History.RemoveAt(Session.History.Count - 1);
             navigatingBack = true;
             SelectQueueIndex(i);
-        }
-        else if (store.State.Shuffle && !back && Session.Queue.Count > 1)
-        {
-            int next;
-            do
-            {
-                next = Random.Shared.Next(Session.Queue.Count);
-            } while (next == Session.Index);
-            SelectQueueIndex(next);
         }
         else
         {

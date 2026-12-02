@@ -29,7 +29,11 @@ public sealed partial class Store
             try
             {
                 bool caseOnly = before.Equals(after, StringComparison.OrdinalIgnoreCase);
-                if (!caseOnly && File.Exists(before)) continue;
+                if (!caseOnly)
+                {
+                    try { File.GetAttributes(before); continue; }
+                    catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException) { }
+                }
                 var file = new FileInfo(after);
                 if (!file.Exists) continue;
                 long length = file.Length;
@@ -49,6 +53,41 @@ public sealed partial class Store
             catch (Exception error) when (error is UnauthorizedAccessException or PathTooLongException or FileNotFoundException or DirectoryNotFoundException) { }
         }
         return applied;
+    }
+
+    internal List<VideoRelink> ReconcileScannedVideoMoves(string root, IEnumerable<Media> known, IEnumerable<string> paths, CancellationToken cancel)
+    {
+        string prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        if (!Path.EndsInDirectorySeparator(prefix)) prefix += Path.DirectorySeparatorChar;
+        var old = known.Where(item => item.Kind == "video" && item.Size > 0 && item.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(item => item.Path, StringComparer.OrdinalIgnoreCase);
+        if (old.Count == 0) return [];
+        var seen = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var byStamp = old.Values.GroupBy(item => (item.Size, item.ModifiedUtc))
+            .Where(group => group.Count() == 1 && !seen.Contains(group.Single().Path))
+            .ToDictionary(group => group.Key, group => group.Single());
+        if (byStamp.Count == 0) return [];
+
+        // Include existing files in the collision check. A matching second
+        // copy makes the identity ambiguous even if it is already indexed.
+        var destinations = new Dictionary<(long, DateTime), (string Path, bool Ambiguous)>();
+        foreach (string path in paths)
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (!Scanner.IsVideoPath(path)) continue;
+            try
+            {
+                var file = new FileInfo(path);
+                var key = (file.Length, file.LastWriteTimeUtc);
+                if (!byStamp.ContainsKey(key)) continue;
+                destinations[key] = (path, destinations.ContainsKey(key) || old.ContainsKey(path));
+            }
+            catch (Exception error) when (error is UnauthorizedAccessException or IOException) { }
+        }
+
+        var renames = destinations.Where(pair => !pair.Value.Ambiguous)
+            .Select(pair => new MediaRename(byStamp[pair.Key].Path, pair.Value.Path)).ToArray();
+        return ApplyVideoRenames(renames, [root], cancel);
     }
 
     void MoveVideo(Media media, string path)

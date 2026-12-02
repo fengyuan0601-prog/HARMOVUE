@@ -8,10 +8,10 @@ using ToolGood.Words.Pinyin;
 namespace LocalMedia;
 
 // Immutable UI snapshots keep background indexing away from mutable library objects.
-internal sealed record SearchDocument(string Id, string Text)
+internal sealed record SearchDocument(string Id, string Text, string FileName = "")
 {
     public static SearchDocument From(Media media) => new(media.Id,
-        string.Join('\n', media.Title, media.Artist, media.AlbumArtist, media.Album, media.Category, media.Path));
+        string.Join('\n', media.Title, media.Artist, media.AlbumArtist, media.Album, media.Category, Path.GetFileNameWithoutExtension(media.Path)), Path.GetFileName(media.Path));
 }
 
 internal sealed class MediaSearch
@@ -66,22 +66,29 @@ internal sealed class MediaSearch
     HashSet<string> Find(SearchDocument[] documents, string query, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
-        string literal = Literal(query.Trim()), compact = Compact(query);
-        // Symbols such as the pluses in C++ are search terms, not pinyin separators.
-        bool roman = compact.Length > 0 && compact.All(char.IsAsciiLetterOrDigit)
-            && literal.All(c => char.IsAsciiLetterOrDigit(c) || char.IsWhiteSpace(c)
-                || CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark || char.IsLetter(c) && c is >= '\u00c0' and <= '\u024f');
+        var terms = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .Select(word =>
+            {
+                string literal = Literal(word), compact = Compact(word);
+                bool roman = compact.Length > 0 && compact.All(char.IsAsciiLetterOrDigit)
+                    && literal.All(c => char.IsAsciiLetterOrDigit(c)
+                        || CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark || char.IsLetter(c) && c is >= '\u00c0' and <= '\u024f');
+                return (Literal: literal, Compact: compact, Roman: roman);
+            }).ToArray();
+        static bool MatchesName(SearchDocument document, string literal) =>
+            literal.Contains('.') && Literal(document.FileName).Contains(literal, StringComparison.Ordinal);
         HashSet<string> result = [];
         HashSet<string>? live = ReferenceEquals(lastDocuments, documents) ? null : [];
         // A Chinese or other non-Roman query can only match literal text. Do
         // not load the pinyin dictionary or build aliases for the entire library
         // before returning those matches; a later Roman query builds them lazily.
-        if (!roman)
+        if (!terms.Any(term => term.Roman))
         {
             foreach (var document in documents)
             {
                 cancel.ThrowIfCancellationRequested();
-                if (Literal(document.Text).Contains(literal, StringComparison.Ordinal)) result.Add(document.Id);
+                                string text = Literal(document.Text);
+                if (terms.All(term => text.Contains(term.Literal, StringComparison.Ordinal) || MatchesName(document, term.Literal))) result.Add(document.Id);
             }
             return result;
         }
@@ -99,8 +106,8 @@ internal sealed class MediaSearch
                     string.Join('\n', aliases.Select(a => a.Initials)));
                 cache[document.Id] = entry;
             }
-            if (entry.Literal.Contains(literal, StringComparison.Ordinal) ||
-                roman && (entry.Full.Contains(compact, StringComparison.Ordinal) || entry.Initials.Contains(compact, StringComparison.Ordinal)))
+            if (terms.All(term => entry.Literal.Contains(term.Literal, StringComparison.Ordinal) || MatchesName(document, term.Literal)
+                || term.Roman && (entry.Full.Contains(term.Compact, StringComparison.Ordinal) || entry.Initials.Contains(term.Compact, StringComparison.Ordinal))))
                 result.Add(document.Id);
         }
         if (live != null)

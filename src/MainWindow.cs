@@ -89,7 +89,7 @@ public sealed partial class MainWindow : Form
         KeyPreview = true;
         AllowDrop = true;
         using (UiPerformance.Measure("window_store_construct_call")) store = preparedStore ?? new Store(data);
-        artwork = new ArtworkCache(Path.Combine(store.DirectoryPath, "cache"), store.State.OnlineArtwork);
+        artwork = new ArtworkCache(Path.Combine(store.DirectoryPath, "cache"), store.State.ArtworkEnabled);
         artwork.Available += OnArtworkAvailable;
         System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += ArtworkNetworkChanged;
         Disposed += (_, _) =>
@@ -117,7 +117,13 @@ public sealed partial class MainWindow : Form
         player.Changed += () => {
             now.Text = player.Current == null ? "尚未播放" : player.Current.Title + "\n" + player.Current.Artist;
             if (player.Current == null) { clock.Text = "00:00 / 00:00"; seek.Value = 0; }
-            UpdatePlayerChrome(); RefreshQueue(); if (page == "正在播放" && lastNowId != player.Current?.Id) Render();
+            UpdatePlayerChrome(); RefreshQueue();
+            if (page == "正在播放" && lastNowId != player.Current?.Id)
+            {
+                if (player.Current is { Kind: "music" } music && musicAtmosphere is { IsDisposed: false }
+                    && updateImmersiveTrack is { } refreshTrack) refreshTrack(music);
+                else Render();
+            }
             SyncVideoPresentation();
         };
         player.Failed += s => { status.Text = s; messageUntil = DateTime.Now.AddSeconds(8); if (immersiveVideo) { SetVideoControls(true); if (videoOverlayTitle != null) videoOverlayTitle.Text = "无法播放 · " + s; } };
@@ -1058,7 +1064,11 @@ public sealed partial class MainWindow : Form
             availability.CancelAfter(TimeSpan.FromSeconds(8));
             if (!await BackgroundPaths.DirectoryExistsAsync(root, availability.Token))
                 throw new DirectoryNotFoundException("媒体目录暂时离线。");
-            scanWork = Scanner.Scan(store, root, scanProgress, scan.Token);
+            var moves = new Progress<List<VideoRelink>>(changes =>
+            {
+                if (!shuttingDown && !restoringLibrary) player.ApplyVideoRelinks(changes);
+            });
+            scanWork = Scanner.Scan(store, root, scanProgress, scan.Token, moves);
             await scanWork;
             status.Text = "扫描完成";
         }
@@ -1258,7 +1268,7 @@ public sealed partial class MainWindow : Form
         var binding = store.State.Shortcuts.FirstOrDefault(b => Enum.TryParse<Keys>(b.Value, out var k) && k == keyData);
         if (binding.Key == null)
             return base.ProcessCmdKey(ref msg, keyData);
-        if (ActiveControl is TextBox && keyData is Keys.Space or Keys.Left or Keys.Right)
+        if (search.ContainsFocus && (keyData & Keys.KeyCode) is Keys.Space or Keys.Left or Keys.Right)
             return base.ProcessCmdKey(ref msg, keyData);
         Try(() => { switch (binding.Key) { case "播放暂停": TogglePlayback(); break; case "下一首": Transport(() => player.Next()); break; case "上一首": Transport(() => player.Next(true)); break; case "前进5秒": SeekPlayback((player.Current?.Position ?? 0) + 5); break; case "后退5秒": SeekPlayback(Math.Max(0, (player.Current?.Position ?? 0) - 5)); break; case "全屏": Fullscreen(); break; } });
         return true;

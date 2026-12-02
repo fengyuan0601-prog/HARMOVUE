@@ -33,11 +33,11 @@ public sealed partial class MainWindow
             return detail;
         }
         UiButton Action(string title, Action action, int width = 120) => (UiButton)Button(title, action, width, 36);
-        void Toggle(string title, string description, bool value, Action<bool> set)
+        void Toggle(string title, string description, bool value, Action<bool> set, bool showDetail = false)
         {
             var toggle = new SettingsToggle { Checked = value, AccessibleName = title };
             toggle.CheckedChanged += (_, _) => Try(() => { set(toggle.Checked); store.SaveState(); UpdatePlayerChrome(); });
-            Row(title, description, toggle, 52);
+            Row(title, description, toggle, 52, showDetail);
         }
         SettingsActionGroup ActionsFor(params (string Title, Action Action, int Width)[] entries)
         {
@@ -72,12 +72,13 @@ public sealed partial class MainWindow
         }
         Row("重新扫描", "检查新增、变更和已缺失的视频。", ActionsFor(("开始扫描", () => { _ = ScanAll(); }, 108), ("取消扫描", CancelScans, 108)), 224);
         Row("缺失视频", "为已移动的影片恢复收藏和观看进度。", Action("重新关联", RecoverMissingVideo));
-        Toggle("在线补封面", "自动查询缺失的封面。只发送专辑名和歌手，或片名和年份。", store.State.OnlineArtwork, value =>
+        Toggle("在线补封面", "向外部服务发送专辑名、歌手或符合条件的片名。", store.State.ArtworkEnabled, value =>
         {
+            store.State.OnlineArtworkConsent = value;
             store.State.OnlineArtwork = value;
             artwork.SetEnabled(value);
             if (value) RefreshArtwork();
-        });
+        }, showDetail: true);
         Toggle("自动检查目录", "每 10 分钟增量检查一次。", store.State.PeriodicScan, value => store.State.PeriodicScan = value);
         Toggle("实时监听变化", "文件变化时更新播放器记录。", store.State.WatchFolders, value => { store.State.WatchFolders = value; UpdateWatchers(); });
 
@@ -179,11 +180,13 @@ public sealed partial class MainWindow
             if (shuttingDown) return;
             timer.Stop(); main.Enabled = nav.Enabled = nowRail.Enabled = playerBar.Enabled = false;
             player.Clear();
-            restoreWork = Task.Run(() => store.Restore(dialog.FileName));
-            await restoreWork;
+            var work = Task.Run(() => store.Restore(dialog.FileName));
+            restoreWork = work;
+            int skippedReferences = await work;
             if (shuttingDown) return;
-            player.ApplySettings(); artwork.SetEnabled(store.State.OnlineArtwork); volume.Value = Math.Clamp(store.State.Volume, 0, 100); UpdateWatchers(); ApplyAppearance();
-            status.Text = "恢复完成；恢复前数据已自动保留在 Data 中。";
+            player.ApplySettings(); artwork.SetEnabled(store.State.ArtworkEnabled); volume.Value = Math.Clamp(store.State.Volume, 0, 100); UpdateWatchers(); ApplyAppearance();
+            status.Text = skippedReferences == 0 ? "恢复完成。恢复前数据已自动保留。"
+                : $"恢复完成。已跳过 {skippedReferences} 条媒体类型不符的歌单或队列引用。";
         }
         catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!shuttingDown) status.Text = "恢复失败：" + error.Message; }
         finally { restoreWork = null; restoringLibrary = false; if (!shuttingDown && !IsDisposed) { main.Enabled = nav.Enabled = nowRail.Enabled = playerBar.Enabled = true; timer.Start(); RequestVideoFileCheck(force: true); } }

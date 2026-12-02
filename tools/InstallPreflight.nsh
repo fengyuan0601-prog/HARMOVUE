@@ -1,4 +1,4 @@
-; SPDX-License-Identifier: GPL-3.0-or-later
+﻿; SPDX-License-Identifier: GPL-3.0-or-later
 ; Copyright (C) 2026 HARMOVUE contributors
 
 !ifndef LOCALMEDIA_INSTALL_PREFLIGHT
@@ -11,25 +11,19 @@ Var InstallCheckOnly
 !include "InstallTargetSafety.nsh"
 
 Function .onInit
- ; Keep an explicit/registered target. Prefer E: on the development machine;
- ; a new user without E: gets a writable standard per-user location.
+!ifndef LOCALMEDIA_TEST_INSTALLER
  ReadRegStr $0 HKCU "Software\LocalMedia" "InstallDir"
  StrCmp $0 "" 0 lm_default_ready
- StrCmp $INSTDIR "E:\Codex\Programs\LocalMedia" 0 lm_default_ready
- ; A DVD mounted as E: is not a usable program/data volume.
- System::Call 'kernel32::GetDriveTypeW(w "E:\") i.r0'
- StrCmp $0 2 lm_default_check_drive
- StrCmp $0 3 lm_default_check_drive lm_default_no_drive
- lm_default_check_drive:
- System::Call 'kernel32::GetFileAttributesW(w "E:\") i.r0'
- IntCmp $0 -1 lm_default_no_drive lm_default_ready lm_default_ready
- lm_default_no_drive:
  System::Call 'kernel32::GetCommandLineW() w.r0'
  ClearErrors
  ${GetOptions} $0 "/D=" $1
  IfErrors 0 lm_default_ready
- StrCpy $INSTDIR "$LOCALAPPDATA\Programs\HARMOVUE"
+ ReadRegStr $0 HKCU "Software\LocalMedia" "LastInstallDir"
+ StrCmp $0 "" lm_default_ready
+ IfFileExists "$0\Data\library.db" 0 lm_default_ready
+ StrCpy $INSTDIR $0
  lm_default_ready:
+!endif
  StrCpy $InstallCheckOnly 0
  ${GetParameters} $0
  ClearErrors
@@ -90,6 +84,29 @@ FunctionEnd
 !insertmacro LocalMediaDefineTargetProbe ""
 !insertmacro LocalMediaDefineTargetProbe "un."
 
+Function LocalMediaProbeDirectoryWrite
+ StrCpy $0 $INSTDIR
+ lm_find_existing:
+ IfFileExists "$0\*.*" lm_write_probe
+ ${GetParent} "$0" $1
+ StrCmp $1 "" lm_write_failed
+ StrCmp $1 $0 lm_write_failed
+ StrCpy $0 $1
+ Goto lm_find_existing
+ lm_write_probe:
+ ; Win32 creates a uniquely named empty file in the existing directory.
+ System::Call 'kernel32::GetTempFileNameW(w r0, w "HMV", i 0, w .r1) i.r2 ?e'
+ Pop $3
+ IntCmp $2 0 lm_write_failed
+ System::Call 'kernel32::DeleteFileW(w r1) i.r2 ?e'
+ Pop $3
+ IntCmp $2 0 lm_write_failed
+ Return
+ lm_write_failed:
+ StrCpy $InstallBlockedFile $INSTDIR
+ StrCpy $InstallBlockedError 5
+FunctionEnd
+
 Function LocalMediaCheckTargetReady
  lm_preflight_retry:
  StrCpy $InstallBlockedFile ""
@@ -97,7 +114,10 @@ Function LocalMediaCheckTargetReady
  !include "${PREFLIGHT_INCLUDE}"
  Push "$INSTDIR\Uninstall.exe"
  Call LocalMediaProbeTarget
+ StrCmp $InstallBlockedFile "" 0 lm_preflight_error
+ Call LocalMediaProbeDirectoryWrite
  StrCmp $InstallBlockedFile "" lm_preflight_ready
+ lm_preflight_error:
  DetailPrint "Installation stopped before copying files: $InstallBlockedFile (Windows $InstallBlockedError)"
  IfSilent lm_preflight_cancel
  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "安装目录中的文件正在被占用，或暂时无法写入：$\r$\n$InstallBlockedFile$\r$\n$\r$\n请先退出 HARMOVUE（包括托盘），再点“重试”。若已退出，请检查目录是否可写。$\r$\n$\r$\n安装尚未开始，播放器数据不会被覆盖。" /SD IDCANCEL IDRETRY lm_preflight_retry

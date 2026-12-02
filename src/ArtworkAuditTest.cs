@@ -59,9 +59,29 @@ internal static class ArtworkAuditTest
             File.WriteAllText(Path.ChangeExtension(saved.Path, ".lrc"), "[00:00.00]Local original");
             store.SaveLyrics(saved, null);
             var local = LocalLyrics.ReadTrackAsync(saved.Path, saved.DownloadedLyrics, default).GetAwaiter().GetResult();
-            check(local.Lines.Single().Text == "Local original" && saved.LyricsDelayMilliseconds == 0, "restoring local lyrics clears only the downloaded selection and its delay");
+            check(local.Lines.Single().Text == "Local original" && saved.LyricsDelayMilliseconds == 200, "restoring local lyrics keeps the per-song calibration");
         }
 
+        check(!new AppState().ArtworkEnabled && !new AppState { OnlineArtwork = true }.ArtworkEnabled
+            && ArtworkQuery.From(new Media { Kind = "video", Title = "张三和李四的婚礼 2021" }) == null
+            && ArtworkQuery.From(new Media { Kind = "video", Title = "体检报告录屏" }) == null,
+            "new libraries opt out of remote artwork and unlabeled private videos do not produce queries");
+        string renamedRoot = Path.Combine(mediaRoot, "folder.moves");
+        Directory.CreateDirectory(renamedRoot);
+        string original = Path.Combine(renamedRoot, "same.mp4");
+        File.WriteAllText(original, "unique scanner move fixture");
+        using (var store = new Store(database))
+        {
+            var moved = Scanner.Read(original);
+            moved.Favorite = true; moved.Position = 15;
+            store.Upsert([moved]);
+            string relocated = Path.Combine(mediaRoot, "folder.renamed");
+            Directory.Move(renamedRoot, relocated);
+            Scanner.Scan(store, mediaRoot, new Progress<string>(), default).GetAwaiter().GetResult();
+            check(store.FindById(moved.Id) is { Favorite: true, Position: 15 } current
+                && current.Path == Path.Combine(relocated, "same.mp4"),
+                "reopened directory scan reconciles an unwatched rename without losing identity or progress");
+        }
         var first = ArtworkQuery.From(song);
         var second = ArtworkQuery.From(secondSong);
         var film = ArtworkQuery.From(new Media { Kind = "video", Title = "Night.of.the.Living.Dead.1968.1080p.BluRay" });

@@ -50,7 +50,7 @@ static class SubtitleServiceTest
             var other = Scanner.Read(second); other.SubCodepage = "big5"; store.Upsert([other]); other = store.Media.Single(m => m.Path == second);
             player.Play([other], other);
             Expect(player, "繁體中文字幕", "Big5 selected for separate media");
-            if (media.SubCodepage != "gb18030" || other.SubCodepage != "big5") throw new Exception("字幕编码污染其他文件");
+            if (media.SubCodepage != "auto" || other.SubCodepage != "big5") throw new Exception("字幕编码污染其他文件");
             evidence.Add("PASS per-media codepage remains independent");
             string unicode = Path.Combine(fixture, "unicode.mp4"); File.Copy(video, unicode, true);
             File.WriteAllText(Path.ChangeExtension(unicode, ".srt"), Srt("UTF16 中文字幕实际解码"), new UnicodeEncoding(true, true, true));

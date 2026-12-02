@@ -122,6 +122,21 @@ static class PlaybackTransitionTest
         player.Tick();
         Check(player.Current?.Id == second.Id && player.Session.Index == 1 && player.Session.History.SequenceEqual(new[] { 0 }),
             "delayed FILE_LOADED events retain the last actual occurrence and history at idle");
+        var otherBad = new Media { Path = Path.Combine(fixture, "broken-second.mp4"), Kind = "video" };
+        File.WriteAllText(otherBad.Path, "generated invalid media");
+        store.Upsert([otherBad]);
+        store.State.Repeat = "all";
+        int beforeOffline = queueFailures;
+        player.Play([bad, otherBad], bad);
+        Check(Until(() => player.Error.StartsWith("队列中的文件", StringComparison.Ordinal) && player.Engine.Get("idle-active") == "yes")
+            && player.Paused && queueFailures == beforeOffline + 1, "repeat-all stops and reports exactly once when every native open fails");
+        var offline = System.Diagnostics.Stopwatch.StartNew();
+        while (offline.ElapsedMilliseconds < 400) { player.Tick(); Thread.Sleep(20); }
+        Check(queueFailures == beforeOffline + 1 && player.Engine.Get("idle-active") == "yes", "offline repeat-all stays idle without issuing another failure");
+        File.Copy(a, broken, overwrite: true);
+        player.Toggle();
+        Check(Until(() => player.Engine.Get("path") == broken && player.Engine.Number("time-pos") > .1) && player.Error.Length == 0,
+            "explicit play after restoring the media retries and really decodes it");
         results.Add("Actual production service/libmpv file decode and EOF events with null output. Not GUI, physical sound, subtitle sync or device recovery proof.");
         File.WriteAllLines(Path.Combine(data, "playback-transitions.txt"), results);
     }
