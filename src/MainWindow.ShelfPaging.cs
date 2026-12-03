@@ -21,6 +21,7 @@ public sealed partial class MainWindow
         }
         unchanged = false;
         var shelf = new VirtualMediaShelf { Dock = DockStyle.Fill, VideoMode = video, UiScale = DeviceDpi / 96f, Font = OwnedFont(11) };
+        if (video) shelf.ViewportScrolled += () => { if (videoDetails != null) CloseVideoDetails(false); };
         libraryShelves[name] = (shelf, source); return shelf;
     }
     void ShowShelf(VirtualMediaShelf shelf)

@@ -272,7 +272,12 @@ public sealed partial class MainWindow : Form
         // it per navigation also disconnects every materialized UIA cell.
         if (ReferenceEquals(c, queuePageHost)) return;
         if (ReferenceEquals(c, libraryTableHost)) { if (c.Parent != content) { c.Parent?.Controls.Remove(c); content.Controls.Add(c); } return; }
-        if (RetainLibraryShelf(c) || RetainLibraryChrome(c)) return;
+        if (RetainLibraryShelf(c))
+        {
+            if (c.Parent != content) { c.Visible = false; content.Controls.Add(c); }
+            return;
+        }
+        if (RetainLibraryChrome(c)) return;
         dpiScaled.Remove(c);
         foreach (Control child in c.Controls.Cast<Control>().ToArray())
             Release(child);
@@ -339,6 +344,8 @@ public sealed partial class MainWindow : Form
     }
     void Render()
     {
+        RememberVideoBrowse();
+        RemoveVideoDetails();
         StopQueueMotion();
         using var measurement = UiPerformance.Measure("render_sync", page);
         long renderStarted = UiPerformance.Timestamp;
@@ -412,6 +419,7 @@ public sealed partial class MainWindow : Form
         finally { using (UiPerformance.Measure("render_resume_layout", page)) content.ResumeLayout(); }
         using (UiPerformance.Measure("render_chrome", page)) { UpdateNowRail(); LayoutChrome(); }
         using (UiPerformance.Measure("render_arrange", page)) layoutAlbumShelf?.Invoke();
+        FinishVideoBrowse();
         SyncVideoPresentation();
         }
         finally
@@ -475,7 +483,7 @@ public sealed partial class MainWindow : Form
             // Keep the immutable, revision-keyed snapshot for the next query.
             searchMatches = []; searchPending = false;
         }
-        return selectedList != null || group is "最近播放" or "最近添加" ? q : q.OrderBy(m => m.NaturalAlbum).ThenBy(m => m.Disc).ThenBy(m => m.Track).ThenBy(m => m.NaturalTitle);
+        return selectedList != null || group is "最近播放" or "最近添加" ? q : page == "视频库" ? q.OrderBy(m => m.NaturalTitle) : q.OrderBy(m => m.NaturalAlbum).ThenBy(m => m.Disc).ThenBy(m => m.Track).ThenBy(m => m.NaturalTitle);
     }
     void EnsureSearch(string term)
     {
@@ -489,6 +497,7 @@ public sealed partial class MainWindow : Form
     }
     void RenderSearchEdit()
     {
+        if (page == "视频库") { Render(); return; }
         if (search.Text.Trim().Length > 0)
         {
             if (page != "首页" || searchReturn == null) searchReturn = (page, group, selectedList);
@@ -551,6 +560,16 @@ public sealed partial class MainWindow : Form
     void Library()
     {
         using (UiPerformance.Measure("library_filter", page)) { var filtered = Filter(); visible = filtered as List<Media> ?? filtered.ToList(); }
+        if (page == "视频库")
+        {
+            BeginVideoBrowse();
+            visible = videoSort switch
+            {
+                "最近添加" => visible.OrderByDescending(m => m.Added).ThenBy(m => m.NaturalTitle).ToList(),
+                "时长" => visible.OrderByDescending(m => m.Duration).ThenBy(m => m.NaturalTitle).ToList(),
+                _ => visible
+            };
+        }
         string mode = page == "音乐库" ? libraryMode : videoLibraryMode;
         // Every first-run library view uses the same introduction. A selected
         // filter or an empty result in an existing library is a different state.
@@ -585,7 +604,7 @@ public sealed partial class MainWindow : Form
             return;
         }
         if (page == "音乐库" && group == "全部" && selectedList == null && search.Text.Trim().Length == 0 && libraryMode is "专辑" or "歌手") { GroupedMusic(libraryMode); return; }
-        if (page == "视频库" && useCards) { BuildVideoShelf(); return; }
+        if (page == "视频库" && useCards) { BuildVideoShelf(); if (mode == "文件夹") AddFolderTree(); return; }
         grid = libraryGrid;
         if (grid == null)
         {
@@ -597,7 +616,8 @@ public sealed partial class MainWindow : Form
         libraryGrid = grid; libraryAvailability = availability;
         ThemeGrid(grid, availability);
 
-        grid.CellValueNeeded += (_, e) => { if (e.RowIndex >= visible.Count) return; var m = visible[e.RowIndex]; bool? file = e.ColumnIndex == 4 ? availability.Get(m.Path, e.RowIndex) : null, cue = e.ColumnIndex != 4 ? null : m.Cue.Length == 0 ? true : availability.Get(m.Cue, e.RowIndex); e.Value = e.ColumnIndex switch { 0 => (m.Favorite ? "♥  " : "") + m.Title, 1 => m.Kind == "music" ? m.Artist : m.Category, 2 => m.Kind == "music" ? m.Album : Path.GetFileName(m.Folder), 3 => DurationText(m.Duration), _ => m.CueTrackMissing ? "CUE 曲目已变更" : file == false || cue == false ? "离线" : file != true || cue != true ? "检查中…" : m.Kind == "video" ? m.Watch + " " + Time(m.Position) : m.FormatNote.Contains("混合") ? "混合流（有损播放）" : m.Cue != "" ? "CUE · " + m.Track : "音乐" }; };
+        grid.CellValueNeeded += (_, e) => { if (e.RowIndex >= visible.Count) return; var m = visible[e.RowIndex]; bool? file = e.ColumnIndex == 4 ? availability.Get(m.Path, e.RowIndex) : null, cue = e.ColumnIndex != 4 ? null : m.Cue.Length == 0 ? true : availability.Get(m.Cue, e.RowIndex); e.Value = e.ColumnIndex switch { 0 => (m.Favorite ? "♥  " : "") + m.Title, 1 => m.Kind == "music" ? m.Artist : m.Category, 2 => m.Kind == "music" ? m.Album : Path.GetFileName(m.Folder), 3 => DurationText(m.Duration), _ => m.CueTrackMissing ? "CUE 曲目已变更" : file == false || cue == false ? "离线" : file != true || cue != true ? "检查中…" : m.Kind == "video" ? (m.Id == videoListPlayingId ? "播放中" : m.Watch) + " " + Time(m.Position) : m.FormatNote.Contains("混合") ? "混合流（有损播放）" : m.Cue != "" ? "CUE · " + m.Track : "音乐" }; };
+        grid.Scroll += (_, e) => { if (e.ScrollOrientation == ScrollOrientation.VerticalScroll && videoDetails != null) CloseVideoDetails(false); };
         grid.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) Play(visible[e.RowIndex]); };
         grid.CellMouseDown += (_, e) => { if (e.RowIndex >= 0 && e.Button == MouseButtons.Right) { grid.CurrentCell = grid.Rows[e.RowIndex].Cells[0]; var menu = Menu(visible[e.RowIndex]); UiMenus.DisposeAfterClose(menu, this); menu.Show(Cursor.Position); } };
         }
@@ -715,6 +735,7 @@ public sealed partial class MainWindow : Form
     }
     void Play(Media m, bool? resume = null)
     {
+        if (m.Kind == "video" && page == "视频库") CloseVideoDetails(false);
         var source = visible.Count > 0 ? visible.Cast<Media?>().ToList() : [m];
         int index = source.IndexOf(m); if (index < 0) { source.Insert(0, m); index = 0; }
         _ = PlayWithFeedback(source, index, resume ?? (m.Kind == "music" && m.ResumeMusic));
@@ -762,7 +783,7 @@ public sealed partial class MainWindow : Form
         Item("更换本地封面", () => { using var f = new OpenFileDialog { Filter = "图片|*.jpg;*.jpeg;*.png" }; if (f.ShowDialog() == DialogResult.OK) { using (var check = Image.FromFile(f.FileName)) { } m.CoverPath = Path.GetFullPath(f.FileName); store.SaveMetadata(m); footerMediaId = null; Render(); UpdatePlayerChrome(); } });
         if (m.CoverPath.Length > 0) Item("使用自动封面", () => { m.CoverPath = ""; store.SaveMetadata(m); footerMediaId = null; Render(); UpdatePlayerChrome(); });
         if (ArtworkQuery.From(m) is { } artworkQuery && artwork.Credit(artworkQuery) is { } credit) Item("在线封面来源", () => ShowArtworkCredit(credit));
-        Item("音视频详情", () => MessageBox.Show($"{m.Title}\n{m.Path}\n\n源文件：{m.Codec}\n格式说明：{m.FormatNote}\n采样率：{(m.Rate > 0 ? m.Rate.ToString() : "未知")} Hz\n位深：{(m.Bits > 0 ? m.Bits.ToString() : "未知")}\n声道：{(m.Channels > 0 ? m.Channels.ToString() : "未知")}\n画面：{m.Width} × {m.Height}\n大小：{m.Size:N0} 字节\nCUE 起点：{m.Start:F3} 秒\n\n当前设备输出（仅正在播放时有效）：\n{player.ReadEngineProperty("audio-out-params")}\n设备：{player.ReadEngineProperty("audio-device")}", "媒体详情"));
+        Item("音视频详情", () => { if (page == "视频库" && m.Kind == "video") { ShowVideoDetails(m); return; } MessageBox.Show($"{m.Title}\n{m.Path}\n\n源文件：{m.Codec}\n格式说明：{m.FormatNote}\n采样率：{(m.Rate > 0 ? m.Rate.ToString() : "未知")} Hz\n位深：{(m.Bits > 0 ? m.Bits.ToString() : "未知")}\n声道：{(m.Channels > 0 ? m.Channels.ToString() : "未知")}\n画面：{m.Width} × {m.Height}\n大小：{m.Size:N0} 字节\nCUE 起点：{m.Start:F3} 秒\n\n当前设备输出（仅正在播放时有效）：\n{player.ReadEngineProperty("audio-out-params")}\n设备：{player.ReadEngineProperty("audio-device")}", "媒体详情"); });
         Item("重新定位文件", () => { using var f = new OpenFileDialog(); if (f.ShowDialog() == DialogResult.OK) { store.RelinkFile(m, f.FileName); Render(); if (m.Kind == "video") RequestVideoFileCheck(force: true); } });
         return menu;
     }
@@ -1283,6 +1304,17 @@ public sealed partial class MainWindow : Form
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == (Keys.Control | Keys.F) && !immersiveVideo) { searchExpanded = true; LayoutChrome(); search.Focus(); search.SelectAll(); return true; }
+        if (keyData == Keys.Escape && videoDetails != null) { CloseVideoDetails(true); return true; }
+        if (keyData == (Keys.Alt | Keys.Enter) && page == "视频库" && SelectedVideo() is { } details)
+        { ShowVideoDetails(details); return true; }
+        if (keyData == Keys.Enter && page == "视频库" && grid is { ContainsFocus: true } && SelectedVideo() is { } videoItem)
+        { Play(videoItem); return true; }
+        if (immersiveVideo && keyData is Keys.Tab or (Keys.Shift | Keys.Tab) && !videoControlsVisible)
+        {
+            SetVideoControls(true);
+            (keyData == Keys.Tab ? videoOverlayTop : videoOverlayBottom)?.SelectNextControl(null, keyData == Keys.Tab, true, true, false);
+            return true;
+        }
         if (keyData == Keys.Escape && queueDrawerOpen && !immersiveVideo) { ToggleQueueDrawer(); return true; }
         if (keyData == Keys.Escape && immersiveVideo && !full) { Navigate("视频库"); return true; }
         if (keyData == Keys.Escape && full)
@@ -1339,7 +1371,7 @@ public sealed partial class MainWindow : Form
 
     protected override void WndProc(ref Message m)
     {
-        if (m.Msg == 0x001A) ResetVideoCoverFeedback();
+        if (m.Msg == 0x001A) { ResetVideoCoverFeedback(); RefreshVideoControlTint(); }
         if (UiAccessibility.Exiting && m.Msg == 0x003D) { m.Result = 0; return; }
         if (m.Msg == 0x0319 && player != null && integration == null)
         {

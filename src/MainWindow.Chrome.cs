@@ -25,9 +25,12 @@ public sealed partial class MainWindow
 
     void Navigate(string destination)
     {
+        bool returnToVideo = destination == "视频库" && page == "正在播放" && rememberedVideoContext != null;
         if (immersiveVideo) ExitVideoPresentation();
         if (destination != "音乐库") albumPreview = null;
-        page = destination; group = "全部"; selectedList = null;
+        page = destination;
+        if (returnToVideo) restoreVideoFocus = true;
+        else if (destination != "视频库" || drawnVideoContext == null) { group = "全部"; selectedList = null; detailId = null; }
         if (destination == "视频库") RequestGpuWarmup();
         Render();
         if (destination is "视频库" or "收藏" or "首页") RequestVideoFileCheck();
@@ -188,16 +191,16 @@ public sealed partial class MainWindow
         }
         transportMore.Visible = lyricsShortcut.Visible = false; volume.Visible = true;
         bool compact = w < P(1080); int center = w / 2;
-        int cover = P(60), textLeft = P(26) + cover + P(16);
-        footerCover.SetBounds(P(26), P(25), cover, cover);
+        int cover = P(46), textLeft = P(18) + cover + P(12);
+        footerCover.SetBounds(P(18), P(22), cover, cover);
         int titleWidth = Math.Max(P(100), center - P(compact ? 210 : 302) - textLeft);
-        now.SetBounds(textLeft, P(33), titleWidth, P(24)); footerSubtitle.SetBounds(textLeft, P(59), titleWidth, P(22));
+        now.SetBounds(textLeft, P(23), titleWidth, P(22)); footerSubtitle.SetBounds(textLeft, P(45), titleWidth, P(19));
         int playSize = P(compact ? 44 : 54);
         transportPlay.SetBounds(center - playSize / 2, P(9), playSize, playSize); transportPrevious.SetBounds(center - P(80), P(compact ? 14 : 19), P(34), P(34)); transportNext.SetBounds(center + P(46), P(compact ? 14 : 19), P(34), P(34));
         shuffleButton.Visible = repeatButton.Visible = !compact;
         shuffleButton.SetBounds(center - P(132), P(19), P(32), P(34)); repeatButton.SetBounds(center + P(100), P(19), P(32), P(34));
         int timelineWidth = P(compact ? 300 : 560);
-        seek.SetBounds(center - timelineWidth / 2, P(70), timelineWidth, P(24)); clock.SetBounds(center + timelineWidth / 2 + P(8), P(71), P(110), P(22));
+        seek.SetBounds(center - timelineWidth / 2, P(62), timelineWidth, P(22)); clock.SetBounds(center + timelineWidth / 2 + P(8), P(62), P(110), P(22));
         queueShortcut.SetBounds(w - P(54), P(38), P(34), P(34)); volume.SetBounds(w - P(174), P(44), P(100), P(24)); volumeShortcut.SetBounds(w - P(214), P(38), P(32), P(34));
         footerOutput.Visible = false;
     }
@@ -248,8 +251,9 @@ public sealed partial class MainWindow
         if (transportPlay != null)
         {
             string glyph = player.Paused ? UiTheme.Play : UiTheme.Pause;
-            if (libraryShelves.TryGetValue("video", out var videoShelf))
-                videoShelf.Shelf.SetPlayingVideo(media?.Kind == "video" && glyph == UiTheme.Pause ? media.Id : null);
+            string? playingVideo = media?.Kind == "video" && glyph == UiTheme.Pause ? media.Id : null;
+            if (libraryShelves.TryGetValue("video", out var videoShelf)) videoShelf.Shelf.SetPlayingVideo(playingVideo);
+            SetVideoListPlaying(playingVideo);
             if (transportPlay.Glyph != glyph) { transportPlay.Glyph = glyph; transportPlay.Invalidate(); }
             shuffleButton.Selected = store.State.Shuffle; repeatButton.Selected = store.State.Repeat != "off";
             lyricsShortcut.Enabled = media?.Kind == "music";

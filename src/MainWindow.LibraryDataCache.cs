@@ -22,7 +22,9 @@ public sealed partial class MainWindow
     {
         var snapshot = LibrarySnapshot();
         if (kind == "music" ? sortedMusicReady : sortedVideoReady) return kind == "music" ? sortedMusic : sortedVideo;
-        var result = snapshot.Where(m => m.Kind == kind).OrderBy(m => m.NaturalAlbum).ThenBy(m => m.Disc).ThenBy(m => m.Track).ThenBy(m => m.NaturalTitle).ToList();
+        var items = snapshot.Where(m => m.Kind == kind);
+        var result = kind == "video" ? items.OrderBy(m => m.NaturalTitle).ToList()
+            : items.OrderBy(m => m.NaturalAlbum).ThenBy(m => m.Disc).ThenBy(m => m.Track).ThenBy(m => m.NaturalTitle).ToList();
         if (kind == "music") { sortedMusic = result; sortedMusicReady = true; }
         else { sortedVideo = result; sortedVideoReady = true; }
         return result;

@@ -64,6 +64,21 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
     }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int SelectedIndex { get => selected; set => SelectItem(value, true); }
+    internal void SelectWithoutScrolling(int index) => SelectItem(index, false);
+
+    internal void RestoreViewport(int index, int top, int topOffset)
+    {
+        if (index < 0 || index >= items.Count) return;
+        if (top >= 0 && top < items.Count)
+        {
+            int contentY = GetItemBounds(top).Top - AutoScrollPosition.Y;
+            AutoScrollPosition = new Point(0, Math.Max(0, contentY - topOffset));
+            SelectItem(index, false);
+        }
+        else SelectItem(index, true);
+    }
+
+    internal event Action? ViewportScrolled;
     public int ContentHeight => contentHeight;
     public int ItemCount => items.Count;
     public int CoverCacheCount => covers.Count;
@@ -182,8 +197,15 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
 
     protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); ResetFonts(); }
     void ResetFonts() { titleFont?.Dispose(); detailFont?.Dispose(); glyphFont?.Dispose(); badgeFont?.Dispose(); titleFont = detailFont = glyphFont = badgeFont = null; Invalidate(); }
-    protected override void OnScroll(ScrollEventArgs e) { ResetCoverFeedback(); base.OnScroll(e); PumpCovers(); AccessibilityNotifyClients(AccessibleEvents.Reorder, -1); }
-    protected override void OnMouseWheel(MouseEventArgs e) { ResetCoverFeedback(); base.OnMouseWheel(e); PumpCovers(); }
+    protected override void OnScroll(ScrollEventArgs e) { ResetCoverFeedback(); base.OnScroll(e); ViewportScrolled?.Invoke(); PumpCovers(); AccessibilityNotifyClients(AccessibleEvents.Reorder, -1); }
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        var before = AutoScrollPosition;
+        ResetCoverFeedback();
+        base.OnMouseWheel(e);
+        if (before != AutoScrollPosition) ViewportScrolled?.Invoke();
+        PumpCovers();
+    }
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); if (selected < 0 && items.Count > 0) SelectItem(0, false); Invalidate(); }
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
 

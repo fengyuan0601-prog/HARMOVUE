@@ -9,7 +9,7 @@ public sealed partial class MainWindow
     Rectangle presentationBounds, videoFullscreenBounds;
     FormBorderStyle presentationBorder;
     FormWindowState presentationWindowState;
-    Panel? videoOverlayTop, videoOverlayBottom;
+    VideoControlSurface? videoOverlayTop, videoOverlayBottom;
     Label? videoOverlayTitle;
     DateTime videoInteraction;
     ContextMenuStrip? videoOptions;
@@ -36,7 +36,7 @@ public sealed partial class MainWindow
         try
         {
             immersiveVideo = true; full = false;
-            playerBar.BackColor = UiTheme.Surface;
+            playerBar.Floating = false;
             UiTheme.WindowChrome(this, false);
             if (stage.Parent != null) stage.Parent.Controls.Remove(stage);
             main.Visible = nav.Visible = nowRail.Visible = false;
@@ -45,6 +45,7 @@ public sealed partial class MainWindow
             FormBorderStyle = FormBorderStyle.None;
             Bounds = pictureBounds;
             BuildVideoOverlay();
+            RefreshVideoControlTint();
             if (playerBar.Parent != null) playerBar.Parent.Controls.Remove(playerBar);
             videoOverlayBottom!.Controls.Add(playerBar); playerBar.Dock = DockStyle.Fill; playerBar.Visible = true;
             videoControlsVisible = false; videoOverlayTop!.Visible = videoOverlayBottom.Visible = false;
@@ -116,8 +117,8 @@ public sealed partial class MainWindow
     {
         if (videoOverlayTop != null) return;
         int P(float value) => (int)(value * dpiFactor);
-        videoOverlayTop = new Panel { BackColor = UiTheme.Surface };
-        videoOverlayBottom = new Panel { BackColor = UiTheme.Surface };
+        videoOverlayTop = new VideoControlSurface { AccessibleName = "视频导航与全屏控制" };
+        videoOverlayBottom = new VideoControlSurface { AccessibleName = "视频播放控制" };
         var back = (UiButton)Button("返回媒体库", () => Navigate("视频库"), 136, 38); back.Glyph = "\uE72B"; back.Style = UiButtonStyle.Quiet;
         var subtitles = (UiButton)Button("字幕", () => ChooseTrack("sub", "sid"), 68, 38); subtitles.Style = UiButtonStyle.Quiet;
         var audio = (UiButton)Button("音轨", () => ChooseTrack("audio", "aid"), 68, 38); audio.Style = UiButtonStyle.Quiet;
@@ -130,12 +131,13 @@ public sealed partial class MainWindow
         void Arrange()
         {
             int width = videoOverlayTop.Width;
+            if (width <= 0) return;
             back.SetBounds(P(16), P(12), P(136), P(38));
             close.SetBounds(width - P(54), P(12), P(38), P(38)); fullscreen.SetBounds(width - P(100), P(12), P(38), P(38));
             more.SetBounds(width - P(176), P(12), P(68), P(38)); audio.SetBounds(width - P(248), P(12), P(68), P(38)); subtitles.SetBounds(width - P(320), P(12), P(68), P(38));
             videoOverlayTitle.SetBounds(P(168), P(12), Math.Max(P(30), width - P(500)), P(38));
         }
-        videoOverlayTop.Resize += (_, _) => Arrange(); Arrange();
+        videoOverlayTop.Resize += (_, _) => Arrange();
         stage.Controls.Add(videoOverlayTop); stage.Controls.Add(videoOverlayBottom);
         stage.Resize += (_, _) => LayoutVideoOverlay();
         void Observe(Control control)
@@ -149,8 +151,13 @@ public sealed partial class MainWindow
     void LayoutVideoOverlay()
     {
         if (changingVideoPresentation || videoOverlayTop == null || videoOverlayBottom == null) return;
-        videoOverlayTop.SetBounds(0, 0, stage.Width, (int)(64 * dpiFactor));
-        videoOverlayBottom.SetBounds(0, Math.Max(0, stage.Height - (int)(116 * dpiFactor)), stage.Width, (int)(116 * dpiFactor));
+        int P(float n) => Math.Max(1, (int)Math.Round(n * dpiFactor));
+        int margin = P(16);
+        int width = Math.Max(1, Math.Min(P(1440), stage.Width - margin * 2));
+        int left = (stage.Width - width) / 2;
+        int bottomHeight = P(94);
+        videoOverlayTop.SetBounds(left, margin, width, P(62));
+        videoOverlayBottom.SetBounds(left, Math.Max(0, stage.Height - bottomHeight - margin), width, bottomHeight);
         videoOverlayTop.BringToFront(); videoOverlayBottom.BringToFront(); LayoutPlayerBar();
         if (videoControlsVisible) ApplyVideoSubtitlePosition();
     }
@@ -165,9 +172,17 @@ public sealed partial class MainWindow
         videoControlsVisible = visible;
         videoOverlayTop.Visible = videoOverlayBottom.Visible = visible;
         videoInteraction = DateTime.UtcNow;
-        if (visible) { LayoutVideoOverlay(); UpdatePlayerChrome(); }
+        if (visible) { RefreshVideoControlTint(); LayoutVideoOverlay(); UpdatePlayerChrome(); }
         else ApplyVideoSubtitlePosition();
     }
+    void RefreshVideoControlTint()
+    {
+        if (!immersiveVideo || videoOverlayBottom == null) return;
+        videoOverlayTop?.RefreshBlend();
+        videoOverlayBottom.RefreshBlend();
+        playerBar.BackColor = videoOverlayBottom.BackColor;
+    }
+
     void ApplyVideoSubtitlePosition()
     {
         double position = store.State.SubtitlePosition;
@@ -176,14 +191,14 @@ public sealed partial class MainWindow
             // mpv's position is a percentage of the video viewport. Raise only
             // as far as necessary to clear our controls, keeping a deliberately
             // higher user position and restoring the exact setting on hide.
-            double safe = 100 - 100d * (videoOverlayBottom.Height + 12 * dpiFactor) / stage.Height;
+            double safe = 100 - 100d * (stage.Height - videoOverlayBottom.Top + 10 * dpiFactor) / stage.Height;
             position = Math.Min(position, Math.Clamp((int)Math.Floor(safe), 0, 100));
         }
         player.SetEngineOption("sub-pos", position);
     }
     void AutoHideVideoControls()
     {
-        if (immersiveVideo && videoControlsVisible && Form.ActiveForm == this && videoOptions?.Visible != true && openPlaybackMenus == 0 && !dragging && !player.Paused && DateTime.UtcNow - videoInteraction > TimeSpan.FromSeconds(3)) SetVideoControls(false);
+        if (immersiveVideo && videoControlsVisible && Form.ActiveForm == this && videoOptions?.Visible != true && videoOverlayTop?.ContainsFocus != true && videoOverlayBottom?.ContainsFocus != true && openPlaybackMenus == 0 && !dragging && !player.Paused && DateTime.UtcNow - videoInteraction > TimeSpan.FromSeconds(3)) SetVideoControls(false);
     }
     void ToggleVideoFullscreen()
     {
@@ -191,7 +206,7 @@ public sealed partial class MainWindow
         if (!immersiveVideo) return;
         if (!full) { videoFullscreenBounds = Bounds; WindowState = FormWindowState.Normal; Bounds = Screen.FromControl(this).Bounds; full = true; }
         else { WindowState = FormWindowState.Normal; Bounds = videoFullscreenBounds; full = false; }
-        SetVideoControls(false);
+        SetVideoControls(videoControlsVisible);
     }
     void ShowVideoOptions(Control anchor)
     {
@@ -218,7 +233,7 @@ public sealed partial class MainWindow
         Add("添加当前时间书签", () => { media.Bookmarks.Add(media.Position); store.SaveMetadata(media); });
         Add("跳转书签…", () => { var value = Choose("时间书签", media.Bookmarks.Select((time, index) => new Choice(index.ToString(), Time(time))), ""); if (int.TryParse(value, out int index) && index >= 0 && index < media.Bookmarks.Count) SeekPlayback(media.Bookmarks[index]); });
         Add("画面比例…", () => { var ratio = Prompt("输入比例：-1 自动、16:9、4:3", "-1"); if (ratio != null) player.Engine.Set("video-aspect-override", ratio); });
-        Add("定时停止…", SetStopTimer); Add("保存截图…", Screenshot); Add("媒体详情…", () => Menu(media).Items.Cast<ToolStripItem>().First(x => x.Text == "音视频详情").PerformClick());
+        Add("定时停止…", SetStopTimer); Add("保存截图…", Screenshot); Add("媒体详情…", () => { using var detailsMenu = Menu(media); detailsMenu.Items.Cast<ToolStripItem>().First(x => x.Text == "音视频详情").PerformClick(); });
         menu.Items.Add(new ToolStripSeparator());
         Add("迷你窗口", () => { ExitVideoPresentation(); MiniWindow(); }); Add("返回视频库", () => Navigate("视频库"));
         menu.Closed += (_, _) => videoInteraction = DateTime.UtcNow;

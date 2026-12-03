@@ -20,6 +20,8 @@ public sealed partial class MainWindow
         public required UiComboBox Filter { get; init; }
         public required Button Play { get; init; }
         public Button? ToggleView { get; init; }
+        public UiComboBox? Sort { get; init; }
+        public Button? Details { get; init; }
         public string[] Filters { get; set; } = [];
         public bool UpdatingFilter { get; set; }
     }
@@ -96,6 +98,8 @@ public sealed partial class MainWindow
                 toggle.Visible = !emptyLibrary;
                 toggle.Text = useCards ? "切换列表" : "切换封面";
             }
+            if (cached.Sort is { } sort) sort.Visible = !emptyLibrary;
+            if (cached.Details is { } details) details.Visible = visible.Count > 0;
             var combo = cached.Filter;
             combo.Visible = filters.Length != 0;
             if (filters.Length != 0)
@@ -155,15 +159,24 @@ public sealed partial class MainWindow
         var back = Button("返回全部", () => { group = "全部"; selectedList = null; Render(); }, 100, 40);
         var filter = new UiComboBox { Width = 190 };
         var play = Button("播放全部", () => { if (visible.Count > 0) Play(visible[0]); }, 110, 40);
-        var toggle = music ? null : Button("切换列表", () => { useCards = !useCards; Render(); }, 110, 40);
+        var toggle = music ? null : Button("切换列表", ToggleVideoView, 104, 40);
+        var details = music ? null : Button("详情", () => { if (SelectedVideo() is { } item) ShowVideoDetails(item); }, 72, 40);
+        UiComboBox? sort = null;
+        if (!music)
+        {
+            sort = new UiComboBox { Width = 112, AccessibleName = "视频排序" };
+            sort.Items.AddRange(["标题", "最近添加", "时长"]);
+            sort.SelectedItem = videoSort;
+            sort.SelectedIndexChanged += (_, _) => { if (sort.SelectedItem is string value) ChangeVideoSort(value); };
+        }
         var cached = new LibraryActionsCache
         {
             Control = panel, Environment = CurrentLibraryChromeEnvironment(), Tabs = tabs.ToArray(),
-            Back = back, Filter = filter, Play = play, ToggleView = toggle
+            Back = back, Filter = filter, Play = play, ToggleView = toggle, Details = details, Sort = sort
         };
         filter.SelectedIndexChanged += (_, _) => { if (!cached.UpdatingFilter) { group = filter.Text; Render(); } };
         panel.Controls.AddRange([.. tabs, back, filter, play]);
-        if (toggle != null) panel.Controls.Add(toggle);
+        if (toggle != null) panel.Controls.AddRange([sort!, toggle, details!]);
         panel.ResumeLayout(performLayout: false);
         return cached;
     }

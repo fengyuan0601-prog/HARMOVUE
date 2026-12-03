@@ -86,7 +86,8 @@ public sealed partial class MainWindow
         else foreach (TreeNode node in tree.Nodes) node.Expand();
         tree.AfterSelect += (_, e) => { if (e.Node?.Tag is string path) { group = "目录：" + path; Render(); } };
         var host = new GlassCanvas { Dock = DockStyle.Fill };
-        if (grid != null) host.Controls.Add(grid.Parent is GlassCanvas rowsHost ? rowsHost : grid);
+        if (cards != null) host.Controls.Add(cards);
+        else if (grid != null) host.Controls.Add(grid.Parent is GlassCanvas rowsHost ? rowsHost : grid);
         host.Controls.Add(tree);
         content.Controls.Add(host); host.BringToFront();
         void ArrangeTree()
