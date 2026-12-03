@@ -110,6 +110,8 @@ public sealed partial class MainWindow : Form
         using (UiPerformance.Measure("window_playback_construct_call")) player = new Playback(store, handle, silent: false, pcm: null, deferEngine: deferPlayback, nativeWarmup: nativeWarmup);
         Diagnostics.TraceUi(data, deferPlayback ? "playback shell ready" : "playback ready");
         video.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left && e.Clicks == 1) ToggleVideoControls(); };
+        Deactivate += (_, _) => ResetVideoCoverFeedback();
+        Resize += (_, _) => { if (WindowState == FormWindowState.Minimized) ResetVideoCoverFeedback(); };
         video.DoubleClick += (_, _) => { if (immersiveVideo) ToggleVideoFullscreen(); };
         video.MouseMove += (_, _) => { if (immersiveVideo && videoControlsVisible) videoInteraction = DateTime.UtcNow; };
         Shown += (_, _) => { if (WindowState == FormWindowState.Normal) { var area = Screen.FromControl(this).WorkingArea; Location = new Point(area.Left + Math.Max(0, (area.Width - Width) / 2), area.Top + Math.Max(0, (area.Height - Height) / 2)); } SyncVideoPresentation(); };
@@ -1329,8 +1331,15 @@ public sealed partial class MainWindow : Form
         store.Save();
     }
     string? Prompt(string text, string value) => PromptSetting(text, value);
+    void ResetVideoCoverFeedback()
+    {
+        if (libraryShelves.TryGetValue("video", out var entry) && !entry.Shelf.IsDisposed)
+            entry.Shelf.ResetCoverFeedback();
+    }
+
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == 0x001A) ResetVideoCoverFeedback();
         if (UiAccessibility.Exiting && m.Msg == 0x003D) { m.Result = 0; return; }
         if (m.Msg == 0x0319 && player != null && integration == null)
         {

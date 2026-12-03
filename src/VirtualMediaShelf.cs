@@ -12,7 +12,7 @@ internal sealed record VirtualShelfItem(string Id, string Title, string Detail,
 // One HWND for a shelf, regardless of its logical item count. Artwork work is
 // limited to the viewport and shares two process-wide slots across old/new
 // pages; disposing a page cancels requests without waiting on a slow drive.
-internal sealed class VirtualMediaShelf : GlassCanvas
+internal sealed partial class VirtualMediaShelf : GlassCanvas
 {
     static readonly SemaphoreSlim coverSlots = new(2, 2);
     const int CacheLimit = 64;
@@ -31,7 +31,7 @@ internal sealed class VirtualMediaShelf : GlassCanvas
     int columns = 1, edge = 200, imageHeight = 200, rowHeight = 290, gap = 28, selected = -1, hot = -1;
     int activeWorkers, generation, contentHeight;
     Control? footer;
-    Font? titleFont, detailFont, glyphFont;
+    Font? titleFont, detailFont, glyphFont, badgeFont;
 
     public VirtualMediaShelf()
     {
@@ -74,6 +74,7 @@ internal sealed class VirtualMediaShelf : GlassCanvas
     public void SetItems(IReadOnlyList<VirtualShelfItem> value)
     {
         ArgumentNullException.ThrowIfNull(value);
+        ResetCoverFeedback();
         RestartCoverRequests();
         foreach (var image in covers.Values) image?.Dispose();
         covers.Clear(); cacheOrder.Clear(); cacheNodes.Clear(); requested.Clear(); reload.Clear(); details.Clear();
@@ -143,7 +144,7 @@ internal sealed class VirtualMediaShelf : GlassCanvas
         return visible.ToArray();
     }
 
-    protected override void OnResize(EventArgs e) { base.OnResize(e); ArrangeShelf(); }
+    protected override void OnResize(EventArgs e) { base.OnResize(e); if (initialized) ResetCoverFeedback(); ArrangeShelf(); }
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); ArrangeShelf(); }
     protected override void OnVisibleChanged(EventArgs e)
     {
@@ -153,7 +154,7 @@ internal sealed class VirtualMediaShelf : GlassCanvas
         {
             // A parked page keeps completed artwork, but must not compete
             // with the foreground shelf for disk/thumbnail worker slots.
-            RestartCoverRequests(); hot = -1;
+            RestartCoverRequests(); ResetCoverFeedback();
             return;
         }
         // Missing artwork may now be available (for example a reconnected
@@ -180,9 +181,9 @@ internal sealed class VirtualMediaShelf : GlassCanvas
     }
 
     protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); ResetFonts(); }
-    void ResetFonts() { titleFont?.Dispose(); detailFont?.Dispose(); glyphFont?.Dispose(); titleFont = detailFont = glyphFont = null; Invalidate(); }
-    protected override void OnScroll(ScrollEventArgs e) { base.OnScroll(e); hot = -1; PumpCovers(); AccessibilityNotifyClients(AccessibleEvents.Reorder, -1); }
-    protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); hot = -1; PumpCovers(); }
+    void ResetFonts() { titleFont?.Dispose(); detailFont?.Dispose(); glyphFont?.Dispose(); badgeFont?.Dispose(); titleFont = detailFont = glyphFont = badgeFont = null; Invalidate(); }
+    protected override void OnScroll(ScrollEventArgs e) { ResetCoverFeedback(); base.OnScroll(e); PumpCovers(); AccessibilityNotifyClients(AccessibleEvents.Reorder, -1); }
+    protected override void OnMouseWheel(MouseEventArgs e) { ResetCoverFeedback(); base.OnMouseWheel(e); PumpCovers(); }
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); if (selected < 0 && items.Count > 0) SelectItem(0, false); Invalidate(); }
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
 
@@ -208,7 +209,7 @@ internal sealed class VirtualMediaShelf : GlassCanvas
     void PaintItem(Graphics graphics, int index, Rectangle bounds)
     {
         VirtualShelfItem item = items[index];
-        var cover = new Rectangle(bounds.Left, bounds.Top, edge, imageHeight);
+        var cover = CoverBounds(bounds);
         var state = graphics.Save();
         using (var rounded = UiTheme.Round(cover, 7 * uiScale))
         {
@@ -233,19 +234,32 @@ internal sealed class VirtualMediaShelf : GlassCanvas
                 graphics.FillRectangle(fill, cover.Left, cover.Bottom - height, (float)(cover.Width * Math.Clamp(item.Progress, 0, 1)), height);
             }
             graphics.Restore(state);
-            if (index == hot || index == selected && Focused)
+            if (!videoMode && (index == hot || index == selected && Focused) || videoMode && !UseLocalRim && index == hot)
             {
                 using var rim = new Pen(Color.FromArgb(UiTheme.IsLight ? 95 : 65, UiTheme.Ink), Math.Max(1, uiScale));
                 graphics.DrawPath(rim, rounded);
             }
         }
+        if (videoMode) PaintCoverFeedback(graphics, index, item, cover);
         var title = new Rectangle(bounds.Left, cover.Bottom + P(videoMode ? 10 : 11), edge, P(videoMode ? 25 : 24));
         var detail = new Rectangle(bounds.Left, cover.Bottom + P(videoMode ? 36 : 37), edge, P(videoMode ? 22 : 21));
         const TextFormatFlags format = TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter;
         TextRenderer.DrawText(graphics, item.Title, titleFont, title, UiTheme.Ink, format);
         var text = details.TryGetValue(item.Id, out var changed) ? changed.Text : item.Detail;
         TextRenderer.DrawText(graphics, text, detailFont, detail, changed.Color ?? UiTheme.Muted, format);
-        if (index == selected && Focused) ControlPaint.DrawFocusRectangle(graphics, Rectangle.Union(title, detail), UiTheme.Ink, UiTheme.Surface);
+        if (index == selected && Focused)
+        {
+            var labelBounds = Rectangle.Union(title, detail);
+            if (!videoMode) ControlPaint.DrawFocusRectangle(graphics, labelBounds, UiTheme.Ink, UiTheme.Surface);
+            else
+            {
+                var frame = new Rectangle(labelBounds.X + P(1), labelBounds.Y - P(2),
+                    labelBounds.Width - P(2), labelBounds.Height + P(2));
+                using var focus = new Pen(SystemInformation.HighContrast ? SystemColors.Highlight : Color.FromArgb(230, UiTheme.Ink), P(1));
+                using var path = UiTheme.Round(frame, 4 * uiScale);
+                graphics.DrawPath(focus, path);
+            }
+        }
     }
 
     int HitIndex(Point point)
@@ -259,13 +273,47 @@ internal sealed class VirtualMediaShelf : GlassCanvas
     }
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        base.OnMouseMove(e); int index = HitIndex(e.Location);
-        if (index == hot) return;
-        int previous = hot; hot = index; Cursor = index >= 0 ? Cursors.Hand : Cursors.Default;
-        if (previous >= 0) Invalidate(GetItemBounds(previous)); if (hot >= 0) Invalidate(GetItemBounds(hot));
+        base.OnMouseMove(e);
+        if (videoMode && IsTouchMouseMessage()) return;
+        int index = HitIndex(e.Location);
+        if (pressed >= 0 && index != pressed) SetPressed(-1);
+        TrackPointer(index, e.Location);
     }
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); int previous = hot; hot = -1; Cursor = Cursors.Default; if (previous >= 0) Invalidate(GetItemBounds(previous)); }
-    protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (e.Button is MouseButtons.Left or MouseButtons.Right) { Focus(); int index = HitIndex(e.Location); if (index >= 0) SelectItem(index, false); } }
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        TrackPointer(-1, Point.Empty);
+        SetPressed(-1);
+    }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button is not (MouseButtons.Left or MouseButtons.Right)) return;
+        Focus();
+        int index = HitIndex(e.Location);
+        if (index < 0) return;
+        if (videoMode && e.Button == MouseButtons.Left)
+        {
+            if (IsTouchMouseMessage()) ResetCoverFeedback();
+            SetPressed(index);
+        }
+        SelectItem(index, false);
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        SetPressed(-1);
+        base.OnMouseUp(e);
+    }
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        if (!Capture) SetPressed(-1);
+        base.OnMouseCaptureChanged(e);
+    }
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (!disposed) ResetCoverFeedback();
+        base.OnHandleDestroyed(e);
+    }
     protected override void OnMouseClick(MouseEventArgs e)
     {
         base.OnMouseClick(e); int index = HitIndex(e.Location); if (index < 0) return;
@@ -316,6 +364,7 @@ internal sealed class VirtualMediaShelf : GlassCanvas
             Rectangle bounds = GetItemBounds(next); int y = -AutoScrollPosition.Y;
             if (bounds.Top < 0) y += bounds.Top;
             else if (bounds.Bottom > ClientSize.Height) y += bounds.Bottom - ClientSize.Height;
+            if (y != -AutoScrollPosition.Y) ResetCoverFeedback();
             AutoScrollPosition = new Point(0, Math.Max(0, y));
         }
         if (previous >= 0) Invalidate(GetItemBounds(previous)); if (next >= 0) Invalidate(GetItemBounds(next));
@@ -392,7 +441,7 @@ internal sealed class VirtualMediaShelf : GlassCanvas
         readonly int revision = owner.generation;
         bool Valid => !owner.disposed && owner.generation == revision && index >= 0 && index < owner.items.Count;
         public override string? Name { get => Valid ? owner.items[index].Title : ""; set { } }
-        public override string? Description => Valid ? owner.items[index].Detail : "";
+        public override string? Description => Valid ? owner.items[index].Detail + (owner.items[index].Id == owner.playingId ? " · 播放中" : "") : "";
         public override AccessibleRole Role => AccessibleRole.ListItem;
         public override AccessibleObject? Parent => parent;
         public override Rectangle Bounds => Valid && owner.IsHandleCreated ? owner.RectangleToScreen(Rectangle.Intersect(owner.GetItemBounds(index), owner.ClientRectangle)) : Rectangle.Empty;
@@ -408,9 +457,10 @@ internal sealed class VirtualMediaShelf : GlassCanvas
         if (disposing && !disposed)
         {
             lock (resultGate) { disposed = true; foreach (var image in postedImages) image.Dispose(); postedImages.Clear(); }
+            rimFade?.Dispose();
             generation++; lifetime.Cancel(); lifetime.Dispose();
             foreach (var image in covers.Values) image?.Dispose(); covers.Clear(); cacheOrder.Clear(); cacheNodes.Clear(); requested.Clear();
-            titleFont?.Dispose(); detailFont?.Dispose(); glyphFont?.Dispose(); titleFont = detailFont = glyphFont = null;
+            titleFont?.Dispose(); detailFont?.Dispose(); glyphFont?.Dispose(); badgeFont?.Dispose(); titleFont = detailFont = glyphFont = badgeFont = null;
             items = []; details.Clear(); selected = hot = -1;
             ItemClick = ItemDoubleClick = null; ItemActivate = null; ItemContextMenu = null; CoverLoader = null;
         }

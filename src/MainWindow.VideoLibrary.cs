@@ -11,6 +11,7 @@ public sealed partial class MainWindow
         if (videoShelfKey != key) { videoShelfKey = key; videoShelfPage = 0; }
         videoShelfPage = Math.Clamp(videoShelfPage, 0, Math.Max(0, (visible.Count - 1) / 60));
         var shelf = AcquireShelf("video", ShelfSource(key, videoShelfPage), true, out bool unchanged);
+        shelf.SetPlayingVideo(player.Current is { Kind: "video" } current && !player.Paused ? current.Id : null);
         if (unchanged) { ShowShelf(shelf); return; }
         var entries = visible.Skip(videoShelfPage * 60).Take(60).ToArray();
         shelf.SetItems(entries.Select(m => new VirtualShelfItem(m.Id, m.Title, m.Watch + " · " + DurationText(m.Duration), m, UiTheme.Video, m.Duration > 0 ? m.Position / m.Duration : 0)).ToArray());

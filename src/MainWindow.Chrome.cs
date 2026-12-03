@@ -248,6 +248,8 @@ public sealed partial class MainWindow
         if (transportPlay != null)
         {
             string glyph = player.Paused ? UiTheme.Play : UiTheme.Pause;
+            if (libraryShelves.TryGetValue("video", out var videoShelf))
+                videoShelf.Shelf.SetPlayingVideo(media?.Kind == "video" && glyph == UiTheme.Pause ? media.Id : null);
             if (transportPlay.Glyph != glyph) { transportPlay.Glyph = glyph; transportPlay.Invalidate(); }
             shuffleButton.Selected = store.State.Shuffle; repeatButton.Selected = store.State.Repeat != "off";
             lyricsShortcut.Enabled = media?.Kind == "music";
