@@ -75,7 +75,7 @@ public sealed partial class MainWindow
 
     int VideoIndex(string? id) => id == null ? -1 : visible.FindIndex(m => m.Id == id);
 
-    void FinishVideoBrowse()
+    void FinishVideoBrowse(bool detailHadFocus)
     {
         if (drawnVideoContext == null) return;
         var anchor = switchAnchor ?? (useCards ? coverAnchor : listAnchor);
@@ -95,7 +95,7 @@ public sealed partial class MainWindow
         switchAnchor = null;
         int detailIndex = VideoIndex(detailId);
         if (detailIndex >= 0)
-            DisplayVideoDetails(visible[detailIndex], takeFocus: restoreVideoFocus);
+            DisplayVideoDetails(visible[detailIndex], takeFocus: restoreVideoFocus || detailHadFocus, animate: false);
         if (restoreVideoFocus && videoDetails == null) ((Control?)cards ?? grid)?.Focus();
         restoreVideoFocus = false;
     }
@@ -113,12 +113,27 @@ public sealed partial class MainWindow
         }
     }
 
-    Media? SelectedVideo()
+    Media? SelectedVideo(bool inViewport = false)
     {
-        int index = cards is VirtualMediaShelf shelf
-            ? shelf.SelectedIndex < 0 ? -1 : videoShelfPage * VideoPageSize + shelf.SelectedIndex
-            : grid?.CurrentCell?.RowIndex ?? -1;
-        return index >= 0 && index < visible.Count ? visible[index] : visible.FirstOrDefault();
+        int index;
+        if (cards is VirtualMediaShelf shelf)
+        {
+            int selected = shelf.SelectedIndex;
+            if (inViewport)
+            {
+                var displayed = shelf.VisibleItemIndices;
+                if (displayed.Count == 0) return null;
+                if (!displayed.Contains(selected)) selected = displayed[0];
+            }
+            index = selected < 0 ? -1 : videoShelfPage * VideoPageSize + selected;
+        }
+        else
+        {
+            index = grid?.CurrentCell?.RowIndex ?? -1;
+            if (inViewport && grid is { } table && (index < 0 || !table.Rows[index].Displayed))
+                index = table.FirstDisplayedScrollingRowIndex;
+        }
+        return index >= 0 && index < visible.Count ? visible[index] : inViewport ? null : visible.FirstOrDefault();
     }
 
     void ShowVideoDetails(Media media)
@@ -136,7 +151,13 @@ public sealed partial class MainWindow
             if (selection >= 0 && selection < shelf.ItemCount) shelf.SelectWithoutScrolling(selection);
             shelf.ResetCoverFeedback();
         }
-        DisplayVideoDetails(media, takeFocus: true);
+        else if (grid is { } table)
+        {
+            int row = VideoIndex(media.Id);
+            if (row >= 0 && row < table.RowCount && table.Rows[row].Displayed && table.CurrentCell?.RowIndex != row)
+                table.CurrentCell = table.Rows[row].Cells[0];
+        }
+        DisplayVideoDetails(media, takeFocus: true, animate: true);
     }
 
     void CloseVideoDetails(bool restoreFocus)
@@ -173,7 +194,7 @@ public sealed partial class MainWindow
         return new Rectangle(content.PointToClient(host.PointToScreen(bounds.Location)), bounds.Size);
     }
 
-    void DisplayVideoDetails(Media media, bool takeFocus)
+    void DisplayVideoDetails(Media media, bool takeFocus, bool animate)
     {
         var source = SelectedVideoBounds(media);
         // A scroll that moves the anchor off screen leaves the browsing
@@ -237,9 +258,9 @@ public sealed partial class MainWindow
         codec.SetBounds(P(16), P(78), width - P(32), P(24));
         path.SetBounds(P(16), P(106), width - P(32), P(25));
         play.SetBounds(P(16), P(143), P(112), P(36));
-        if (takeFocus)
+        if (takeFocus) play.Focus();
+        if (animate)
         {
-            play.Focus();
             int lift = Math.Clamp(destination.Y - source.Top, -P(12), P(12));
             if (lift == 0) lift = P(8);
             detailMotion = new UiMotion(panel, "video_details");

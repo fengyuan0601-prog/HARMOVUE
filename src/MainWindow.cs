@@ -344,6 +344,7 @@ public sealed partial class MainWindow : Form
     }
     void Render()
     {
+        bool detailHadFocus = videoDetails?.ContainsFocus == true;
         RememberVideoBrowse();
         RemoveVideoDetails();
         StopQueueMotion();
@@ -419,7 +420,7 @@ public sealed partial class MainWindow : Form
         finally { using (UiPerformance.Measure("render_resume_layout", page)) content.ResumeLayout(); }
         using (UiPerformance.Measure("render_chrome", page)) { UpdateNowRail(); LayoutChrome(); }
         using (UiPerformance.Measure("render_arrange", page)) layoutAlbumShelf?.Invoke();
-        FinishVideoBrowse();
+        FinishVideoBrowse(detailHadFocus);
         SyncVideoPresentation();
         }
         finally
@@ -1305,7 +1306,7 @@ public sealed partial class MainWindow : Form
     {
         if (keyData == (Keys.Control | Keys.F) && !immersiveVideo) { searchExpanded = true; LayoutChrome(); search.Focus(); search.SelectAll(); return true; }
         if (keyData == Keys.Escape && videoDetails != null) { CloseVideoDetails(true); return true; }
-        if (keyData == (Keys.Alt | Keys.Enter) && page == "视频库" && SelectedVideo() is { } details)
+        if (keyData == (Keys.Alt | Keys.Enter) && page == "视频库" && SelectedVideo(inViewport: true) is { } details)
         { ShowVideoDetails(details); return true; }
         if (keyData == Keys.Enter && page == "视频库" && grid is { ContainsFocus: true } && SelectedVideo() is { } videoItem)
         { Play(videoItem); return true; }

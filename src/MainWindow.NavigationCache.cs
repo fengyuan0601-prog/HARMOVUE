@@ -160,7 +160,7 @@ public sealed partial class MainWindow
         var filter = new UiComboBox { Width = 190 };
         var play = Button("播放全部", () => { if (visible.Count > 0) Play(visible[0]); }, 110, 40);
         var toggle = music ? null : Button("切换列表", ToggleVideoView, 104, 40);
-        var details = music ? null : Button("详情", () => { if (SelectedVideo() is { } item) ShowVideoDetails(item); }, 72, 40);
+        var details = music ? null : Button("详情", () => { if (SelectedVideo(inViewport: true) is { } item) ShowVideoDetails(item); }, 72, 40);
         UiComboBox? sort = null;
         if (!music)
         {
