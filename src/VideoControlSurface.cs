@@ -6,13 +6,14 @@ using System.Runtime.InteropServices;
 
 namespace LocalMedia;
 
-// Window-level alpha composites against the native mpv sibling surface.
-// The controls retain their real HWNDs, focus paths and accessible names.
+// A child surface with its own compositing, for controls above video or for
+// solid details over the Acrylic library. Child HWNDs stay focusable.
 sealed class VideoControlSurface : Panel
 {
     const int Layered = 0x80000;
     const int ExtendedStyle = -20;
     const uint AlphaFlag = 2;
+    readonly bool translucent;
     bool canBlend = true;
     byte appliedOpacity;
 
@@ -35,8 +36,9 @@ sealed class VideoControlSurface : Panel
         }
     }
 
-    public VideoControlSurface()
+    public VideoControlSurface(bool translucent = true)
     {
+        this.translucent = translucent;
         SetStyle(ControlStyles.ResizeRedraw, true);
         BackColor = UiTheme.IsLight ? Color.FromArgb(245, 247, 250) : Color.FromArgb(21, 24, 30);
     }
@@ -47,15 +49,20 @@ sealed class VideoControlSurface : Panel
     {
         base.OnHandleCreated(e);
         appliedOpacity = 0;
-        RefreshBlend();
+        ApplyOpacity();
     }
 
     public void RefreshBlend()
     {
         BackColor = SystemInformation.HighContrast ? SystemColors.Control
             : UiTheme.IsLight ? Color.FromArgb(245, 247, 250) : Color.FromArgb(21, 24, 30);
+        ApplyOpacity();
+    }
+
+    void ApplyOpacity()
+    {
         if (!IsHandleCreated || !canBlend) return;
-        byte opacity = UiMotion.Enabled ? (byte)231 : (byte)255;
+        byte opacity = translucent && UiMotion.Enabled ? (byte)231 : (byte)255;
         if (appliedOpacity == opacity) return;
         int style = GetWindowStyle(Handle, ExtendedStyle);
         if ((style & Layered) != 0 && SetOpacity(Handle, 0, opacity, AlphaFlag))

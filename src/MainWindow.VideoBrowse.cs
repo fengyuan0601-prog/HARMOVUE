@@ -205,7 +205,7 @@ public sealed partial class MainWindow
         int P(float n) => (int)Math.Round(n * scale);
         Color fill = SystemInformation.HighContrast ? SystemColors.Window
             : UiTheme.IsLight ? Color.FromArgb(244, 246, 249) : Color.FromArgb(33, 37, 44);
-        var panel = new GlassCanvas
+        var panel = new VideoControlSurface(translucent: false)
         {
             BackColor = fill, AccessibleName = "视频详情", AccessibleRole = AccessibleRole.Pane
         };
@@ -215,11 +215,9 @@ public sealed partial class MainWindow
         var meta = Caption(string.Join("  ·  ", new[] { DurationText(media.Duration), media.Watch, dimensions }.Where(x => x.Length > 0)), 10, UiTheme.Muted);
         var codec = Caption(string.Join("  ·  ", new[] { media.Codec, media.Category, media.Size > 0 ? $"{media.Size / 1048576d:N1} MB" : "" }.Where(x => x.Length > 0)), 10, UiTheme.Muted);
         var path = Caption(media.Path, 9, UiTheme.Muted);
-        foreach (var label in new[] { heading, meta, codec, path })
-        {
-            label.BackColor = fill;
-            if (SystemInformation.HighContrast) label.ForeColor = SystemColors.WindowText;
-        }
+        if (SystemInformation.HighContrast)
+            foreach (var label in new[] { heading, meta, codec, path })
+                label.ForeColor = SystemColors.WindowText;
         path.AccessibleName = media.Path;
         tips.SetToolTip(path, media.Path);
         var play = (UiButton)Button(media.Position > 0 ? "继续播放" : "播放", () => Play(media, media.Position > 0));
@@ -244,7 +242,6 @@ public sealed partial class MainWindow
         int y = Math.Clamp(alignedTop, headerBottom + P(4), Math.Max(headerBottom + P(4), content.ClientSize.Height - height - P(8)));
         var destination = new Rectangle(x, y, width, height);
         panel.Bounds = destination;
-        using (var shape = UiTheme.Round(panel.ClientRectangle, P(14))) panel.Region = new Region(shape);
         panel.Paint += (_, e) =>
         {
             e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
