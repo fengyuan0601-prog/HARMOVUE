@@ -184,7 +184,7 @@ public sealed partial class MainWindow
         int P(float n) => (int)Math.Round(n * scale);
         Color fill = SystemInformation.HighContrast ? SystemColors.Window
             : UiTheme.IsLight ? Color.FromArgb(244, 246, 249) : Color.FromArgb(33, 37, 44);
-        var panel = new Panel
+        var panel = new GlassCanvas
         {
             BackColor = fill, AccessibleName = "视频详情", AccessibleRole = AccessibleRole.Pane
         };

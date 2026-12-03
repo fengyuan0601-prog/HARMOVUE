@@ -41,6 +41,8 @@ sealed class VideoControlSurface : Panel
         BackColor = UiTheme.IsLight ? Color.FromArgb(245, 247, 250) : Color.FromArgb(21, 24, 30);
     }
 
+    protected override void OnPaintBackground(PaintEventArgs e) => GlassCanvas.PaintSurface(this, e.Graphics);
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
