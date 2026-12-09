@@ -12,6 +12,8 @@ public sealed record SavedLyrics(string Text, bool Timed)
     internal const int MaximumLength = 64 * 1024;
     internal const int MaximumAdjustmentMilliseconds = 60_000;
     internal bool IsValid() => !string.IsNullOrWhiteSpace(Text) && Text.Length <= MaximumLength && !Text.Contains('\0');
+    // Fields written by a newer HARMOVUE survive a save by this version (A6).
+    [System.Text.Json.Serialization.JsonExtensionData] public Dictionary<string, System.Text.Json.JsonElement>? Extra { get; init; }
 }
 
 internal sealed record LyricsContent(string Text, List<(double Time, string Text)> Lines, bool TrackRelative = false)
