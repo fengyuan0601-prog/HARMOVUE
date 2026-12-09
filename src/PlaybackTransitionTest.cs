@@ -55,6 +55,13 @@ static class PlaybackTransitionTest
         store.State.AutoNext = true; player.StopAt = null; player.ApplyEndPolicy();
         player.Play([first, second], first);
         Check(Until(() => player.Current?.Id == second.Id && player.Engine.Number("time-pos") > .1), "auto-next enabled advances to actual second file");
+        first.Position = 1; player.Play([first, second], first, true);
+        Check(Until(() => player.Current?.Id == first.Id && player.Engine.Number("time-pos") >= .9), "resume starts the selected file at its saved position");
+        Check(Until(() => player.Current?.Id == second.Id && player.Engine.Number("time-pos") > .1), "resumed file still advances to the next file");
+        player.Next(true);
+        Check(Until(() => player.Current?.Id == first.Id && player.Engine.Get("path") == first.Path && player.Engine.Number("time-pos") > .05)
+            && player.Engine.Number("time-pos") < .8, "previous after a resumed file replays it from its own start, not the old resume point");
+        first.Position = 0;
         player.Play([first, second], first); player.StopAtEnd = true;
         Check(Until(() => player.Engine.Get("eof-reached") == "yes" && player.Current?.Id == first.Id && player.Paused), "enabling end-of-item timer during playback stops before next file");
         player.StopAtEnd = false;

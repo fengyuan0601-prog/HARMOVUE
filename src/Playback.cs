@@ -657,6 +657,7 @@ public sealed partial class Playback : IDisposable
         enginePropertyCache.Clear();
         if (!TryNativeEntry(out long live) || live != entry) return;
         RetireRelinkedOccurrence(Session.Index);
+        RetireResumeOffsetOccurrence(Session.Index);
         Safe(() => Engine.Set("sid", "auto"));
         ScheduleSubtitles();
         Safe(() => Engine.Set("aid", candidate.Audio));

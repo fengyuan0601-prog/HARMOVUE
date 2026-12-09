@@ -27,13 +27,18 @@ public sealed partial class Playback
     int consecutiveOpenFailures;
     bool queueAccessStopped;
     int? relinkedCurrentIndex;
+    // A resume/seek offset is a per-file "start" option that mpv reapplies
+    // every time the entry is loaded again (loop, previous, re-selection).
+    // Remember the one occurrence that carries it and replace it once the
+    // core has moved on, so later plays start at the track's own start.
+    int? resumeOffsetIndex;
     long? awaitingOutputEntry, readyOutputEntry;
 
     void ResetNativeQueue(IEnumerable<Media> queue)
     {
         nativeQueue.Clear(); nativeQueue.AddRange(queue.Select(QueueSource.From));
         nativeOrder.Clear(); logicalEntries.Clear(); nativeOccurrences.Clear();
-        nativeAliases.Clear(); stagedEndedIndex = null; relinkedCurrentIndex = null;
+        nativeAliases.Clear(); stagedEndedIndex = null; relinkedCurrentIndex = null; resumeOffsetIndex = null;
         currentSource = null; currentEntry = null; currentPosition = 0; fillCursor = 0;
         consecutiveOpenFailures = 0; queueAccessStopped = false;
         awaitingOutputEntry = readyOutputEntry = null;
@@ -53,6 +58,22 @@ public sealed partial class Playback
         nativeOccurrences[id] = logical;
         logicalEntries[logical] = id;
         if (nativeQueue[logical].Cue.Length != 0) nativeAliases[id] = alias;
+        if (offset != 0) resumeOffsetIndex = logical;
+    }
+
+    // Called once the core reports a different occurrence ready. The offset
+    // occurrence is no longer playing, so it can be removed safely; the queue
+    // pump (or a later explicit selection) re-adds it without an offset.
+    void RetireResumeOffsetOccurrence(int playingLogical)
+    {
+        if (resumeOffsetIndex is not int offsetLogical || offsetLogical == playingLogical) return;
+        resumeOffsetIndex = null;
+        if (!logicalEntries.TryGetValue(offsetLogical, out long offsetId)) return;
+        if (TryNativeEntry(out long liveId) && liveId == offsetId) return;
+        int position = nativeOrder.BinarySearch(offsetLogical);
+        if (position < 0) return;
+        RemoveNativeAt(position);
+        if (nativeOrder.Count < nativeQueue.Count) PumpNativeQueue();
     }
 
     void RetireRelinkedOccurrence(int logical)
