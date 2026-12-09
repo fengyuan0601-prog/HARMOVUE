@@ -72,6 +72,7 @@ public sealed partial class MainWindow
         }
         Row("重新扫描", "检查新增、变更和已缺失的视频。", ActionsFor(("开始扫描", () => { _ = ScanAll(); }, 108), ("取消扫描", CancelScans, 108)), 224);
         Row("缺失视频", "为已移动的影片恢复收藏和观看进度。", Action("重新关联", RecoverMissingVideo));
+        Row("失效记录", "移除文件已确认不存在的记录。离线磁盘上的记录会保留，媒体文件不受影响。", Action("检查并清理", CleanStaleRecords));
         Toggle("在线补封面", "向外部服务发送专辑名、歌手或符合条件的片名。", store.State.ArtworkEnabled, value =>
         {
             store.State.OnlineArtworkConsent = value;
@@ -159,6 +160,46 @@ public sealed partial class MainWindow
         catch (OperationCanceledException) { if (!target.IsDisposed) target.Text = "暂时无法检查"; }
         catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!target.IsDisposed) target.Text = "暂时无法检查"; }
     }
+    // Destructive confirmations default to Cancel: Enter or Esc never
+    // removes data, only an explicit click or Tab to the action does.
+    bool ConfirmDestructive(string title, string description, string acceptText)
+    {
+        using var dialog = new SettingsDialog(title, "", new Size(560, 260), dpiFactor, Font, acceptText);
+        dialog.Body.Controls.Add(new Label { Text = description, ForeColor = UiTheme.Ink, BackColor = UiTheme.Surface, Font = Font, Dock = DockStyle.Fill });
+        dialog.AcceptButton = null;
+        dialog.Shown += (_, _) => (dialog.CancelButton as Control)?.Focus();
+        return dialog.ShowDialog(this) == DialogResult.OK;
+    }
+
+    bool cleaningRecords;
+    async void CleanStaleRecords()
+    {
+        if (cleaningRecords || restoringLibrary || shuttingDown) return;
+        if (scan != null || applyingDirectoryRenames != null) { status.Text = "正在扫描，请在扫描完成后再清理失效记录。"; return; }
+        cleaningRecords = true;
+        try
+        {
+            status.Text = "正在检查失效记录…";
+            var stale = await Task.Run(() => store.FindStaleRecords(coverLifetime.Token), coverLifetime.Token);
+            if (shuttingDown || restoringLibrary) return;
+            // The loaded queue belongs to the playback service; leave it intact.
+            var loaded = player.Current == null ? new HashSet<string>() : player.Session.Queue.ToHashSet(StringComparer.Ordinal);
+            int kept = stale.RemoveAll(m => loaded.Contains(m.Id));
+            string keptNote = kept == 0 ? "" : $"当前播放队列中的 {kept} 条暂未处理，停止播放后可再清理。";
+            if (stale.Count == 0) { status.Text = "没有可清理的失效记录。" + keptNote; return; }
+            string sample = string.Join("、", stale.Take(3).Select(m => "“" + m.Title + "”")) + (stale.Count > 3 ? " 等" : "");
+            if (!ConfirmDestructive("清理失效记录",
+                $"将移除 {stale.Count} 条文件已不存在的记录，例如 {sample}。\n\n它们在歌单、收藏和队列中的引用会一并移除，媒体文件本身不受影响。此操作无法撤销，如需保留可先导出备份。",
+                "移除记录")) { status.Text = "已取消清理。"; return; }
+            int removed = store.RemoveRecords(stale);
+            status.Text = $"已移除 {removed} 条失效记录。" + keptNote;
+            Render();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!shuttingDown) status.Text = "清理失败：" + error.Message; }
+        finally { cleaningRecords = false; }
+    }
+
     void ExportSettingsBackup()
     {
         using var dialog = new SaveFileDialog { Filter = "HARMOVUE 数据库备份|*.db", InitialDirectory = store.DirectoryPath, FileName = "HARMOVUE-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".db" };

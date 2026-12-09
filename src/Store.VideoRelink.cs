@@ -24,7 +24,10 @@ public sealed partial class Store
             string before = rename.Before, after = rename.After;
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { before };
             while (visited.Add(after) && destinations.TryGetValue(after, out var next)) after = next;
-            if (after == before || !Scanner.IsVideoPath(before) || !Scanner.IsVideoPath(after)
+            // Plain music files and videos keep their record, so favorites,
+            // playlists, lyrics calibration and progress follow the move.
+            if (after == before || !Scanner.IsMediaPath(before) || !Scanner.IsMediaPath(after)
+                || Scanner.IsVideoPath(before) != Scanner.IsVideoPath(after)
                 || !watched.Any(root => before.StartsWith(root, StringComparison.OrdinalIgnoreCase) && after.StartsWith(root, StringComparison.OrdinalIgnoreCase))) continue;
             try
             {
@@ -44,7 +47,7 @@ public sealed partial class Store
                     EnsureIndexes();
                     if (!byPlainPath.TryGetValue(before, out var originals) || originals.Count != 1) continue;
                     var media = items[originals.Min];
-                    if (media.Kind != "video" || media.Size != length || media.ModifiedUtc != modified
+                    if (media.Cue.Length != 0 || media.Size != length || media.ModifiedUtc != modified
                         || !caseOnly && byPlainPath.ContainsKey(after)) continue;
                     MoveVideo(media, after);
                     applied.Add(new(media));
@@ -59,7 +62,7 @@ public sealed partial class Store
     {
         string prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         if (!Path.EndsInDirectorySeparator(prefix)) prefix += Path.DirectorySeparatorChar;
-        var old = known.Where(item => item.Kind == "video" && item.Size > 0 && item.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        var old = known.Where(item => item.Cue.Length == 0 && item.Size > 0 && item.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             .ToDictionary(item => item.Path, StringComparer.OrdinalIgnoreCase);
         if (old.Count == 0) return [];
         var seen = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -74,7 +77,7 @@ public sealed partial class Store
         foreach (string path in paths)
         {
             cancel.ThrowIfCancellationRequested();
-            if (!Scanner.IsVideoPath(path)) continue;
+            if (!Scanner.IsMediaPath(path)) continue;
             try
             {
                 var file = new FileInfo(path);
@@ -160,7 +163,7 @@ public sealed partial class Store
             }
             CopyVideoRelinkFields(keep, merged);
             if (keep.Id != playingId && State.Video.Queue.ElementAtOrDefault(State.Video.Index) == keep.Id) State.Video.Position = keep.Position;
-            try { SaveCore([keep], removedId: duplicate?.Id); }
+            try { SaveCore([keep], removedIds: duplicate == null ? null : [duplicate.Id]); }
             catch
             {
                 CopyVideoRelinkFields(keep, before);

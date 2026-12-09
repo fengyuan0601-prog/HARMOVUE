@@ -364,8 +364,9 @@ public sealed partial class Store : IDisposable
             SaveCore(changed.Where(ContainsRecord));
         }
     }
-    void SaveCore(IEnumerable<Media> records, bool includeState = true, string? removedId = null)
+    void SaveCore(IEnumerable<Media> records, bool includeState = true, IReadOnlyCollection<string>? removedIds = null)
     {
+        bool removing = removedIds is { Count: > 0 };
         EnsureIndexes();
         var changed = new Dictionary<string, (string Key, string Json, BrowseFields View)>();
         foreach (var m in records)
@@ -376,15 +377,15 @@ public sealed partial class Store : IDisposable
         }
         string? state = includeState ? JsonSerializer.Serialize(State) : null;
         bool stateChanged = includeState && state != persistedState;
-        if (changed.Count == 0 && !stateChanged && removedId == null) return;
+        if (changed.Count == 0 && !stateChanged && !removing) return;
         using var tx = db.BeginTransaction();
-        if (removedId != null)
+        if (removing)
         {
             using var remove = db.CreateCommand();
             remove.Transaction = tx;
             remove.CommandText = "DELETE FROM media WHERE id=$id";
-            remove.Parameters.AddWithValue("$id", removedId);
-            remove.ExecuteNonQuery();
+            var removed = remove.Parameters.Add("$id", SqliteType.Text);
+            foreach (string removedId in removedIds!) { removed.Value = removedId; remove.ExecuteNonQuery(); }
         }
         using (var c = db.CreateCommand())
         {
@@ -407,8 +408,8 @@ public sealed partial class Store : IDisposable
         }
         tx.Commit();
         // Advance snapshots only after the complete transaction is durable.
-        bool browseChanged = removedId != null, searchChanged = removedId != null;
-        if (removedId != null) { persisted.Remove(removedId); persistedBrowseFields.Remove(removedId); }
+        bool browseChanged = removing, searchChanged = removing;
+        if (removing) foreach (string removedId in removedIds!) { persisted.Remove(removedId); persistedBrowseFields.Remove(removedId); }
         foreach (var entry in changed)
         {
             persisted[entry.Key] = entry.Value.Json;
@@ -623,6 +624,7 @@ public static class Scanner
     static readonly HashSet<string> videoExtensions = new(".mp4 .mkv .mov .avi .webm .flv .wmv .asf .mpg .mpeg .ts .m2ts .rm .rmvb .m4v".Split(' '), StringComparer.OrdinalIgnoreCase);
     public static readonly HashSet<string> Extensions = new(".mp3 .aac .m4a .flac .alac .ape .tta .wv .wav .aiff .aif .ogg .opus .wma".Split(' ').Concat(videoExtensions), StringComparer.OrdinalIgnoreCase);
     internal static bool IsVideoPath(string path) => videoExtensions.Contains(System.IO.Path.GetExtension(path));
+    internal static bool IsMediaPath(string path) => Extensions.Contains(System.IO.Path.GetExtension(path));
     public static Media Read(string path)
     {
         var m = new Media { Path = System.IO.Path.GetFullPath(path), Title = System.IO.Path.GetFileNameWithoutExtension(path), Size = new FileInfo(path).Length, ModifiedUtc = File.GetLastWriteTimeUtc(path) };

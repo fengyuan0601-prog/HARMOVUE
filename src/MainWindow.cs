@@ -1145,7 +1145,7 @@ public sealed partial class MainWindow : Form
             try
             {
                 var roots = store.State.Roots.Where(root => !root.Paused).Select(root => root.Path).ToArray();
-                if (player.Current is { Kind: "video" } current && changes.Renames.Any(change => change.Before.Equals(current.Path, StringComparison.OrdinalIgnoreCase)))
+                if (player.Current is { } current && changes.Renames.Any(change => change.Before.Equals(current.Path, StringComparison.OrdinalIgnoreCase)))
                     player.SavePosition();
                 var relinked = await Task.Run(() => store.ApplyVideoRenames(changes.Renames, roots, renameRequest.Token), renameRequest.Token);
                 if (!shuttingDown && !restoringLibrary && !renameRequest.IsCancellationRequested) player.ApplyVideoRelinks(relinked);

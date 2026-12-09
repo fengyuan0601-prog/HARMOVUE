@@ -159,7 +159,7 @@ public sealed partial class Playback
 
     internal void ApplyVideoRelinks(IReadOnlyList<VideoRelink> changes)
     {
-        if (engine == null || store.State.Active != "video" || nativeQueue.Count == 0 || changes.Count == 0) return;
+        if (engine == null || nativeQueue.Count == 0 || changes.Count == 0) return;
         var replacements = new Dictionary<string, QueueSource>(StringComparer.Ordinal);
         foreach (var change in changes)
         {

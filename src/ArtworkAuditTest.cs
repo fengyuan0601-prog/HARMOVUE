@@ -82,6 +82,41 @@ internal static class ArtworkAuditTest
                 && current.Path == Path.Combine(relocated, "same.mp4"),
                 "reopened directory scan reconciles an unwatched rename without losing identity or progress");
         }
+        string oldAlbum = Path.Combine(mediaRoot, "Album.Old"), newAlbum = Path.Combine(mediaRoot, "Album.New");
+        Directory.CreateDirectory(oldAlbum);
+        File.WriteAllText(Path.Combine(oldAlbum, "track.flac"), "unique music move fixture");
+        string trackId, goneId;
+        using (var store = new Store(database))
+        {
+            var track = Scanner.Read(Path.Combine(oldAlbum, "track.flac"));
+            track.Favorite = true; track.LyricsDelayMilliseconds = 300;
+            store.Upsert([track]); trackId = track.Id;
+            store.State.Lists.Add(new MediaList { Name = "Songs", Items = [track.Id] }); store.SaveState();
+            Directory.Move(oldAlbum, newAlbum);
+            Scanner.Scan(store, mediaRoot, new Progress<string>(), default).GetAwaiter().GetResult();
+            check(track.Kind == "music" && store.FindById(track.Id) is { Favorite: true, LyricsDelayMilliseconds: 300 } current
+                && current.Path == Path.Combine(newAlbum, "track.flac") && store.Media.Count(m => m.Path.EndsWith("track.flac", StringComparison.OrdinalIgnoreCase)) == 1
+                && store.State.Lists.Single(l => l.Name == "Songs").Items.Single() == track.Id,
+                "renaming an album folder keeps the song record, favorite, playlist entry and lyrics calibration");
+            string renamed = Path.Combine(newAlbum, "track-renamed.flac");
+            File.Move(track.Path, renamed);
+            var applied = store.ApplyVideoRenames([new(Path.Combine(newAlbum, "track.flac"), renamed)], [mediaRoot], default);
+            check(applied.Count == 1 && track.Path == renamed && store.FindById(track.Id) == track, "watched song rename keeps the same record");
+
+            var gone = new Media { Path = Path.Combine(mediaRoot, "deleted-song.flac"), Kind = "music", Title = "deleted" };
+            store.Upsert([gone]); goneId = gone.Id;
+            store.State.Lists.Single(l => l.Name == "Songs").Items.Add(gone.Id);
+            store.State.Music.Queue = [track.Id, gone.Id, track.Id]; store.State.Music.Index = 2; store.State.Music.Position = 5; store.SaveState();
+            var stale = store.FindStaleRecords(default);
+            check(stale.Contains(gone) && !stale.Contains(track) && File.Exists(renamed), "stale record check finds confirmed-missing files only");
+            check(store.RemoveRecords([gone]) == 1 && store.FindById(gone.Id) == null
+                && store.State.Lists.Single(l => l.Name == "Songs").Items.SequenceEqual([track.Id])
+                && store.State.Music.Queue.SequenceEqual([track.Id, track.Id]) && store.State.Music.Index == 1 && store.State.Music.Position == 5,
+                "removing a stale record drops its playlist and queue references and keeps the current occurrence");
+        }
+        using (var store = new Store(database))
+            check(store.FindById(goneId) == null && store.FindById(trackId) != null && store.State.Music.Queue.Count == 2,
+                "removed records and repaired references persist on reopen");
         var first = ArtworkQuery.From(song);
         var second = ArtworkQuery.From(secondSong);
         var film = ArtworkQuery.From(new Media { Kind = "video", Title = "Night.of.the.Living.Dead.1968.1080p.BluRay" });
