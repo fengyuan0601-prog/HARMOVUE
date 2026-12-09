@@ -13,15 +13,47 @@ public static class Subtitles
     {
         string stem = Path.GetFileNameWithoutExtension(mediaPath), name = Path.GetFileNameWithoutExtension(subtitlePath);
         if (!name.StartsWith(stem + ".", StringComparison.OrdinalIgnoreCase)) return "";
-        string suffix = name[(stem.Length + 1)..].Split('.')[0].ToLowerInvariant();
-        return NormalizeLanguage(suffix) is "zh" or "en" or "ja" or "ko" or "fr" or "de" or "es" or "ru" or "it" ? suffix : "";
+        // "Movie.forced.zh.srt" names its language after a tag; use the first
+        // segment that is a known language rather than only the first one.
+        foreach (string segment in name[(stem.Length + 1)..].Split('.'))
+        {
+            string suffix = segment.ToLowerInvariant();
+            if (NormalizeLanguage(suffix) is "zh" or "en" or "ja" or "ko" or "fr" or "de" or "es" or "ru" or "it") return suffix;
+        }
+        return "";
     }
     static readonly HashSet<string> text = new([".srt", ".ass", ".ssa", ".vtt"], StringComparer.OrdinalIgnoreCase);
     static readonly HashSet<string> supported = new([".srt", ".ass", ".ssa", ".vtt", ".sup", ".idx", ".sub", ".mks"], StringComparer.OrdinalIgnoreCase);
+    // Descriptive subtitle tags that may follow the media stem. Anything else
+    // (numbers, edition or part names) indicates a different media file.
+    static readonly HashSet<string> tags = new(
+    [
+        "forced", "sdh", "cc", "hi", "default", "full", "signs", "songs", "commentary",
+        "chs", "cht", "sc", "tc", "gb", "big5", "简体", "繁体", "简中", "繁中", "中文", "中字", "英文", "双语", "中英", "简英", "繁英", "日文", "韩文"
+    ], StringComparer.OrdinalIgnoreCase);
+    static bool IsTagSegment(string segment)
+    {
+        if (segment.Length is 0 or > 24) return false;
+        if (tags.Contains(segment)) return true;
+        // ISO 639 language codes with an optional script/region: zh, eng, zh-Hans, pt-BR, es-419.
+        if (System.Text.RegularExpressions.Regex.IsMatch(segment, "^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})?$")) return true;
+        // Combined tracks such as "chs&eng" or "zh+en".
+        var parts = segment.Split('&', '+');
+        return parts.Length > 1 && parts.All(part => part.Length > 0 && IsTagSegment(part));
+    }
+    // A sidecar belongs to a media file when it has the exact same stem, or the
+    // stem followed only by language/tag segments. "Movie.2.zh.srt" therefore
+    // belongs to "Movie.2.mkv", never to "Movie.mkv".
+    internal static bool BelongsTo(string mediaPath, string subtitlePath)
+    {
+        string stem = Path.GetFileNameWithoutExtension(mediaPath), name = Path.GetFileNameWithoutExtension(subtitlePath);
+        if (name.Equals(stem, StringComparison.OrdinalIgnoreCase)) return true;
+        if (!name.StartsWith(stem + ".", StringComparison.OrdinalIgnoreCase)) return false;
+        return name[(stem.Length + 1)..].Split('.').All(IsTagSegment);
+    }
     public static IEnumerable<string> Discover(Media media)
     {
-        string name = Path.GetFileNameWithoutExtension(media.Path);
-        var paths = Directory.Exists(media.Folder) ? Directory.EnumerateFiles(media.Folder).Where(p => supported.Contains(Path.GetExtension(p)) && (Path.GetFileNameWithoutExtension(p).Equals(name, StringComparison.OrdinalIgnoreCase) || Path.GetFileNameWithoutExtension(p).StartsWith(name + ".", StringComparison.OrdinalIgnoreCase))) : [];
+        var paths = Directory.Exists(media.Folder) ? Directory.EnumerateFiles(media.Folder).Where(p => supported.Contains(Path.GetExtension(p)) && BelongsTo(media.Path, p)) : [];
         return paths.Concat(media.ExternalSubtitles).Where(File.Exists).Where(p => !Path.GetExtension(p).Equals(".sub", StringComparison.OrdinalIgnoreCase) || !File.Exists(Path.ChangeExtension(p, ".idx"))).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
     }
     public static string Prepare(string source, string codepage, string cache)
