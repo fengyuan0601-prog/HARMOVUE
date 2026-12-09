@@ -2,6 +2,7 @@
 // Copyright (C) 2026 HARMOVUE contributors
 
 using System.Runtime.InteropServices;
+using System.Windows.Forms.Automation;
 
 namespace LocalMedia;
 
@@ -30,5 +31,19 @@ static class UiAccessibility
         if (await Task.WhenAny(disconnect, Task.Delay(500)) != disconnect)
             UiPerformance.Record("accessibility_disconnect_pending_at_exit", 500);
         else await disconnect;
+    }
+
+    // Status text (scan progress, errors, "已添加到歌单") is announced to screen
+    // readers through a UIA notification; the newest message replaces any
+    // pending one so a burst of updates is not read out in full.
+    public static void Announce(Control source, string message, bool important = false)
+    {
+        if (Exiting || string.IsNullOrWhiteSpace(message) || source.IsDisposed || !source.IsHandleCreated) return;
+        try
+        {
+            source.AccessibilityObject.RaiseAutomationNotification(AutomationNotificationKind.Other,
+                important ? AutomationNotificationProcessing.ImportantMostRecent : AutomationNotificationProcessing.MostRecent, message.Trim());
+        }
+        catch (Exception error) when (error is InvalidOperationException or COMException) { }
     }
 }

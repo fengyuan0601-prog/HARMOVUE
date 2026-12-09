@@ -13,6 +13,10 @@ sealed class VideoControlSurface : Panel
     const int Layered = 0x80000;
     const int ExtendedStyle = -20;
     const uint AlphaFlag = 2;
+    // Translucency is a property of the material, not an animation: it does
+    // not depend on the system "show animations" switch. High contrast is
+    // always opaque.
+    const byte OverlayOpacity = 228;
     readonly bool translucent;
     bool canBlend = true;
     byte appliedOpacity;
@@ -36,11 +40,16 @@ sealed class VideoControlSurface : Panel
         }
     }
 
+    // A translucent surface sits over video and uses the dark overlay
+    // material in both themes; its descendants paint with the dark roles
+    // (UiTheme.OverlayScope). An opaque surface follows the app theme.
+    public bool DarkOverlay => translucent;
+
     public VideoControlSurface(bool translucent = true)
     {
         this.translucent = translucent;
         SetStyle(ControlStyles.ResizeRedraw, true);
-        BackColor = UiTheme.IsLight ? Color.FromArgb(245, 247, 250) : Color.FromArgb(21, 24, 30);
+        BackColor = translucent ? UiTheme.OverlaySurface : UiTheme.Elevated;
     }
 
     protected override void OnPaintBackground(PaintEventArgs e) => GlassCanvas.PaintSurface(this, e.Graphics);
@@ -54,15 +63,17 @@ sealed class VideoControlSurface : Panel
 
     public void RefreshBlend()
     {
-        BackColor = SystemInformation.HighContrast ? SystemColors.Control
-            : UiTheme.IsLight ? Color.FromArgb(245, 247, 250) : Color.FromArgb(21, 24, 30);
+        if (translucent) BackColor = UiTheme.OverlaySurface;
+        else if (SystemInformation.HighContrast) BackColor = SystemColors.Window;
+        appliedOpacity = 0;
         ApplyOpacity();
+        Invalidate(true);
     }
 
     void ApplyOpacity()
     {
         if (!IsHandleCreated || !canBlend) return;
-        byte opacity = translucent && UiMotion.Enabled ? (byte)231 : (byte)255;
+        byte opacity = translucent && !SystemInformation.HighContrast ? OverlayOpacity : (byte)255;
         if (appliedOpacity == opacity) return;
         int style = GetWindowStyle(Handle, ExtendedStyle);
         if ((style & Layered) != 0 && SetOpacity(Handle, 0, opacity, AlphaFlag))
@@ -82,7 +93,7 @@ sealed class VideoControlSurface : Panel
         if (ClientSize.Width < 2 || ClientSize.Height < 2) Region = null;
         else
         {
-            using var shape = UiTheme.Round(ClientRectangle, 15 * DeviceDpi / 96f);
+            using var shape = UiTheme.Round(ClientRectangle, UiTheme.Corner.Panel * DeviceDpi / 96f);
             Region = new Region(shape);
         }
         previous?.Dispose();
