@@ -12,15 +12,36 @@ internal sealed class StartupWindow : Form
     const int DesignWidth = 416, DesignHeight = 224;
     static readonly RectangleF Track = new(158, 155, 100, 2);
     static readonly Color Silver = Color.FromArgb(237, 240, 243);
-    readonly System.Windows.Forms.Timer animation = new() { Interval = 32 };
+    static readonly Color Graphite = Color.FromArgb(44, 51, 59);
+    readonly System.Windows.Forms.Timer animation = new() { Interval = UiTheme.Durations.Startup };
+    // The splash follows the theme saved by the previous session (see
+    // RememberTheme); the main store is not open yet when it appears.
+    readonly bool light;
+    Color Ink => light ? Graphite : Silver;
+    const string ThemeHint = "startup-theme";
+    internal static bool SavedLight(string data)
+    {
+        try { return File.ReadAllText(Path.Combine(data, ThemeHint)).Trim() == "light"; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return false; }
+    }
+    internal static void RememberTheme(string data)
+    {
+        try
+        {
+            string path = Path.Combine(data, ThemeHint), value = UiTheme.IsLight ? "light" : "dark";
+            if (!File.Exists(path) || File.ReadAllText(path).Trim() != value) File.WriteAllText(path, value);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+    }
     readonly Button dismiss;
     readonly Font dismissFont = new("Segoe UI", 12f);
     Bitmap? plate;
     long animationStarted;
     bool highContrast;
 
-    public StartupWindow()
+    public StartupWindow(bool light = false)
     {
+        this.light = light;
         Text = "HARMOVUE";
         AccessibleName = "HARMOVUE 正在启动";
         Icon = Brand.AppIcon();
@@ -30,8 +51,8 @@ internal sealed class StartupWindow : Form
         ClientSize = new Size(DesignWidth, DesignHeight);
         DoubleBuffered = true;
         highContrast = SystemInformation.HighContrast;
-        BackColor = highContrast ? SystemColors.Window : Color.FromArgb(31, 33, 37);
-        ForeColor = highContrast ? SystemColors.WindowText : Silver;
+        BackColor = highContrast ? SystemColors.Window : light ? Color.FromArgb(240, 242, 245) : Color.FromArgb(31, 33, 37);
+        ForeColor = highContrast ? SystemColors.WindowText : Ink;
 
         dismiss = new Button
         {
@@ -41,8 +62,8 @@ internal sealed class StartupWindow : Form
             CausesValidation = false, Cursor = Cursors.Hand
         };
         dismiss.FlatAppearance.BorderSize = 0;
-        dismiss.FlatAppearance.MouseOverBackColor = highContrast ? SystemColors.Control : Color.FromArgb(55, 59, 65);
-        dismiss.FlatAppearance.MouseDownBackColor = highContrast ? SystemColors.ControlDark : Color.FromArgb(66, 70, 76);
+        dismiss.FlatAppearance.MouseOverBackColor = highContrast ? SystemColors.Control : light ? Color.FromArgb(222, 226, 231) : Color.FromArgb(55, 59, 65);
+        dismiss.FlatAppearance.MouseDownBackColor = highContrast ? SystemColors.ControlDark : light ? Color.FromArgb(208, 213, 219) : Color.FromArgb(66, 70, 76);
         dismiss.Click += (_, _) => Close();
         Controls.Add(dismiss);
         UpdateShape();
@@ -127,30 +148,45 @@ internal sealed class StartupWindow : Form
         }
         else
         {
-            using var body = new LinearGradientBrush(bounds, Color.FromArgb(43, 46, 51), Color.FromArgb(21, 23, 26), 105f);
+            using var body = light
+                ? new LinearGradientBrush(bounds, Color.FromArgb(250, 251, 252), Color.FromArgb(226, 230, 235), 105f)
+                : new LinearGradientBrush(bounds, Color.FromArgb(43, 46, 51), Color.FromArgb(21, 23, 26), 105f);
             graphics.FillRectangle(body, bounds);
             using var reflectionShape = new GraphicsPath();
             reflectionShape.AddEllipse(-145, -160, 560, 336);
             using var reflection = new PathGradientBrush(reflectionShape)
             {
-                CenterColor = Color.FromArgb(48, Silver), SurroundColors = [Color.FromArgb(0, Silver)]
+                CenterColor = light ? Color.FromArgb(150, Color.White) : Color.FromArgb(48, Silver), SurroundColors = [Color.FromArgb(0, light ? Color.White : Silver)]
             };
             graphics.FillRectangle(reflection, bounds);
 
-            using var edge = new LinearGradientBrush(bounds, Color.FromArgb(194, 201, 208), Color.FromArgb(67, 71, 77), 112f);
+            using var edge = light
+                ? new LinearGradientBrush(bounds, Color.FromArgb(255, 255, 255), Color.FromArgb(178, 186, 196), 112f)
+                : new LinearGradientBrush(bounds, Color.FromArgb(194, 201, 208), Color.FromArgb(67, 71, 77), 112f);
             using var outer = new Pen(edge, 1.25f);
             graphics.DrawPath(outer, rim);
             using var innerRim = UiTheme.Round(RectangleF.Inflate(bounds, -3, -3), 22f);
-            using var inner = new Pen(Color.FromArgb(29, Silver));
+            using var inner = new Pen(light ? Color.FromArgb(120, Color.White) : Color.FromArgb(29, Silver));
             graphics.DrawPath(inner, innerRim);
 
             using var logo = Brand.Logo();
             // The approved artwork contains the separate app mark to the left of the wordmark.
             var wordmark = new RectangleF(logo.Width * .261f, logo.Height * .298f, logo.Width * .724f, logo.Height * .407f);
-            graphics.DrawImage(logo, new RectangleF(114, 91, 188, 23), wordmark, GraphicsUnit.Pixel);
+            if (!light) graphics.DrawImage(logo, new RectangleF(114, 91, 188, 23), wordmark, GraphicsUnit.Pixel);
+            else
+            {
+                // The wordmark artwork is white; recolour it to graphite ink.
+                using var recolour = new ImageAttributes();
+                recolour.SetColorMatrix(new ColorMatrix(new[]
+                {
+                    new float[] { 0, 0, 0, 0, 0 }, new float[] { 0, 0, 0, 0, 0 }, new float[] { 0, 0, 0, 0, 0 },
+                    new float[] { 0, 0, 0, 1, 0 }, new float[] { Graphite.R / 255f, Graphite.G / 255f, Graphite.B / 255f, 0, 1 }
+                }));
+                graphics.DrawImage(logo, Rectangle.Round(new RectangleF(114, 91, 188, 23)), wordmark.X, wordmark.Y, wordmark.Width, wordmark.Height, GraphicsUnit.Pixel, recolour);
+            }
         }
 
-        using var track = new SolidBrush(highContrast ? SystemColors.WindowText : Color.FromArgb(58, Silver));
+        using var track = new SolidBrush(highContrast ? SystemColors.WindowText : Color.FromArgb(light ? 46 : 58, Ink));
         graphics.FillRectangle(track, Track);
         return image;
     }
@@ -170,7 +206,7 @@ internal sealed class StartupWindow : Form
             light.InterpolationColors = new ColorBlend
             {
                 Positions = [0f, .54f, 1f],
-                Colors = [Color.FromArgb(0, Silver), Silver, Color.FromArgb(0, Silver)]
+                Colors = [Color.FromArgb(0, Ink), Ink, Color.FromArgb(0, Ink)]
             };
             e.Graphics.FillRectangle(light, beam);
             e.Graphics.Restore(state);
@@ -201,7 +237,7 @@ internal sealed class StartupWindow : Form
     {
         using var warmup = NativeWarmup.Begin();
         Diagnostics.TraceUi(data, "startup form begin");
-        using var splash = new StartupWindow();
+        using var splash = new StartupWindow(StartupWindow.SavedLight(data));
         Diagnostics.TraceUi(data, "startup form constructed");
         void TraceFirstPaint(Form form, string phase)
         {
@@ -260,11 +296,12 @@ internal sealed class StartupWindow : Form
                     }
                     finally { draining = false; }
                 }
-                window.FormClosed += (_, _) => { ready = true; splash.Close(); };
+                window.FormClosed += (_, _) => { StartupWindow.RememberTheme(data); ready = true; splash.Close(); };
                 TraceFirstPaint(window, "main first paint");
                 window.Show();
                 window.Update();
                 splash.Finish();
+                StartupWindow.RememberTheme(data);
                 inbox.Attach(() => window.BeginInvoke((Action)Drain));
             }
             catch (Exception error)
@@ -273,7 +310,9 @@ internal sealed class StartupWindow : Form
                 if (!closing && !splash.IsDisposed)
                 {
                     Diagnostics.Log(data, error); Environment.ExitCode = 1;
-                    MessageBox.Show(splash, "HARMOVUE 无法启动：" + error.Message, "HARMOVUE"); splash.Close();
+                    splash.Hide();
+                    using (var failure = new StartupFailureWindow(data, error, splash.light)) failure.ShowDialog();
+                    splash.Close();
                 }
             }
         };
@@ -281,4 +320,59 @@ internal sealed class StartupWindow : Form
         warmup.Dispose();
         if (ready) window?.Dispose();
     }
+}
+
+// Shown when the library cannot be opened at startup. It follows the splash
+// theme, explains what happened in one line, and gives the recovery guide
+// from Store.RecoveryHint as selectable text with a shortcut to the Data
+// folder, instead of a bare message box.
+internal sealed class StartupFailureWindow : Form
+{
+    public StartupFailureWindow(string data, Exception error, bool light)
+    {
+        bool highContrast = SystemInformation.HighContrast;
+        UiTheme.SetLight(light);
+        Text = "HARMOVUE · 无法打开媒体库";
+        Icon = Brand.AppIcon();
+        FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; ShowInTaskbar = true;
+        StartPosition = FormStartPosition.CenterScreen; AutoScaleMode = AutoScaleMode.None;
+        float s = DeviceDpi / 96f;
+        int P(float value) => (int)Math.Round(value * s);
+        ClientSize = new Size(P(560), P(420));
+        Font = new Font("Microsoft YaHei UI", UiTheme.TypeScale.Body);
+        BackColor = UiTheme.Surface; ForeColor = UiTheme.Ink;
+        var heading = new Label
+        {
+            Text = "媒体库暂时无法打开", AutoSize = false, UseMnemonic = false, ForeColor = UiTheme.Ink, BackColor = BackColor,
+            Font = new Font(Font.FontFamily, UiTheme.TypeScale.Title, FontStyle.Bold), Bounds = new Rectangle(P(28), P(24), P(504), P(34))
+        };
+        var detail = new Label
+        {
+            Text = "你的媒体文件没有被修改。按下面的步骤恢复后重新打开 HARMOVUE。\n原因：" + error.Message,
+            AutoSize = false, AutoEllipsis = true, UseMnemonic = false, ForeColor = UiTheme.Muted, BackColor = BackColor,
+            Font = new Font(Font.FontFamily, UiTheme.TypeScale.Label), Bounds = new Rectangle(P(28), P(62), P(504), P(46))
+        };
+        var plate = new SurfacePanel { Radius = (int)UiTheme.Corner.Card, BackColor = UiTheme.Surface, Bounds = new Rectangle(P(28), P(118), P(504), P(220)), Padding = new Padding(P(14)) };
+        var hint = new TextBox
+        {
+            Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.Vertical, WordWrap = true,
+            // Matches the middle of the plate gradient so the text field reads as part of it.
+            BackColor = highContrast ? SystemColors.Window : light ? UiTheme.Surface : Color.FromArgb(33, 36, 41), ForeColor = UiTheme.Ink, Dock = DockStyle.Fill,
+            Text = Store.RecoveryHint(data).ReplaceLineEndings("\r\n"), AccessibleName = "恢复指引", TabStop = true
+        };
+        plate.Controls.Add(hint);
+        var open = new UiButton { Text = "打开数据文件夹", Glyph = UiTheme.Folder, IconOnly = false, Style = UiButtonStyle.Primary, AccessibleName = "在资源管理器中打开数据文件夹",
+            Bounds = new Rectangle(P(28), P(356), P(180), P(40)) };
+        var close = new UiButton { Text = "关闭", IconOnly = false, Style = UiButtonStyle.Secondary, Bounds = new Rectangle(P(432), P(356), P(100), P(40)), DialogResult = DialogResult.Cancel };
+        open.Click += (_, _) =>
+        {
+            try { Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { data }, UseShellExecute = false }); }
+            catch (Exception failure) when (failure is System.ComponentModel.Win32Exception or InvalidOperationException) { UiAccessibility.Announce(hint, "无法打开文件夹：" + data, important: true); }
+        };
+        Controls.AddRange([heading, detail, plate, open, close]);
+        CancelButton = close;
+        AcceptButton = open;
+        Shown += (_, _) => { UiTheme.WindowChrome(this, false); hint.SelectionLength = 0; open.Focus(); };
+    }
+    protected override void Dispose(bool disposing) { if (disposing) Font?.Dispose(); base.Dispose(disposing); }
 }
