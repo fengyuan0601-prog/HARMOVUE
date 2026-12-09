@@ -46,8 +46,12 @@ public sealed partial class MainWindow
                 {
                     float scale = row.DeviceDpi / 96f;
                     UiTheme.Glyph(e.Graphics, videoList ? UiTheme.Video : UiTheme.Music, new Rectangle(0, 0, (int)(36 * scale), row.Height), UiTheme.Muted, 15);
-                    if (row.Focused)
-                        ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(row.ClientRectangle, -1, -1), UiTheme.Ink, row.BackColor);
+                    if (row.Focused && UiTheme.FocusCuesVisible(row))
+                    {
+                        float inset = UiTheme.FocusInset(scale);
+                        e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                        UiTheme.FocusRing(e.Graphics, RectangleF.Inflate(row.ClientRectangle, -inset, -inset), UiTheme.Corner.Control * scale, scale);
+                    }
                 };
                 row.Controls.AddRange([title, detail, open]); body.Controls.Add(row);
                 rows.Add((row, title, detail, open)); sections.Add((row, 70, 4));

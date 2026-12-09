@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 HARMOVUE contributors
 
+using System.Drawing.Drawing2D;
+
 namespace LocalMedia;
 
+// Synchronised lyrics drawn straight onto the page's glass: the background
+// comes from GlassCanvas.PaintParent (no opaque plate), text uses GDI+ so
+// it stays crisp on Acrylic. Only line changes animate (about ten frames).
 sealed class ImmersiveLyrics : Control
 {
-    readonly System.Windows.Forms.Timer motion = new() { Interval = 16 };
+    readonly System.Windows.Forms.Timer motion = new() { Interval = UiTheme.Durations.Frame };
     readonly RichTextBox plain = new() { BorderStyle = BorderStyle.None, ReadOnly = true, DetectUrls = false, Dock = DockStyle.Fill };
     IReadOnlyList<(double Time, string Text)> lines = [];
     string message = "";
@@ -17,16 +22,20 @@ sealed class ImmersiveLyrics : Control
 
     public ImmersiveLyrics()
     {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable | ControlStyles.SupportsTransparentBackColor, true);
+        SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
+        DoubleBuffered = false;
+        BackColor = Color.Transparent;
         TabStop = true;
         AccessibleName = "同步歌词";
+        AccessibleRole = AccessibleRole.List;
         plain.AccessibleName = "纯文本歌词";
         plain.Visible = false;
         Controls.Add(plain);
         motion.Tick += (_, _) =>
         {
             float distance = Math.Max(0, cursor) - center;
-            if (Math.Abs(distance) < .025f || !Visible)
+            if (Math.Abs(distance) < .025f || !Visible || !UiMotion.Enabled)
             {
                 center = Math.Max(0, cursor); motion.Stop();
             }
@@ -44,7 +53,9 @@ sealed class ImmersiveLyrics : Control
         center = 0;
         follows = true;
         Browsing?.Invoke(false);
-        plain.BackColor = UiTheme.Surface;
+        // The native rich edit control cannot be transparent over Acrylic;
+        // give it the opaque colour closest to the glass substrate.
+        plain.BackColor = UiTheme.HighContrast ? SystemColors.Window : UiTheme.Glass;
         plain.ForeColor = UiTheme.Ink;
         plain.Font = Font;
         plain.Text = lines.Count == 0 && content is not null && status.Length == 0 ? content.Text : "";
@@ -58,6 +69,9 @@ sealed class ImmersiveLyrics : Control
         current = index;
         if (follows) MoveTo(current, animate);
         else Invalidate();
+        // Assistive technology hears the current line only while the lyrics
+        // have focus; the playing page does not narrate every line otherwise.
+        if (Focused && IsHandleCreated && (uint)current < (uint)lines.Count) AccessibilityNotifyClients(AccessibleEvents.NameChange, -1);
     }
 
     public void Follow()
@@ -70,7 +84,7 @@ sealed class ImmersiveLyrics : Control
     void MoveTo(int index, bool animate)
     {
         cursor = index;
-        if (animate && Visible && Math.Abs(Math.Max(0, cursor) - center) <= 8 && Math.Abs(Math.Max(0, cursor) - center) > .025f)
+        if (animate && Visible && UiMotion.Enabled && Math.Abs(Math.Max(0, cursor) - center) <= 8 && Math.Abs(Math.Max(0, cursor) - center) > .025f)
             motion.Start();
         else { center = Math.Max(0, index); motion.Stop(); Invalidate(); }
     }
@@ -81,6 +95,7 @@ sealed class ImmersiveLyrics : Control
         follows = false;
         Browsing?.Invoke(true);
         MoveTo(Math.Clamp(cursor + offset, 0, lines.Count - 1), animate: true);
+        if (Focused && IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.Focus, -1);
     }
 
     int Row => Math.Max(28, (int)((Height * 96f / DeviceDpi < 230 ? 42 : 58) * DeviceDpi / 96f));
@@ -122,43 +137,77 @@ sealed class ImmersiveLyrics : Control
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
     protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if (!Visible) { motion.Stop(); center = Math.Max(0, cursor); } }
+    protected override void OnPaintBackground(PaintEventArgs e) { }
+
+    // Line emphasis. The current line is full ink; neighbours fade with
+    // distance but never below 4.5:1 within two lines of the current one, and
+    // never below ~3:1 further away (measured on the glass substrate).
+    internal static float Strength(int index, int current, float center)
+    {
+        if (index == current) return 1f;
+        float distance = Math.Abs(index - center);
+        return Math.Clamp(.96f - .10f * distance, .58f, .86f);
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
-        e.Graphics.Clear(BackColor);
-        e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        PaintFrame(e.Graphics);
+    }
+
+    void PaintFrame(Graphics g)
+    {
+        GlassCanvas.PaintParent(this, g);
+        g.CompositingMode = CompositingMode.SourceOver;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        float s = DeviceDpi / 96f;
+        bool highContrast = UiTheme.HighContrast;
         using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.LineLimit };
         if (lines.Count == 0)
         {
-            using var ink = new SolidBrush(UiTheme.Muted);
-            e.Graphics.DrawString(message, Font, ink, ClientRectangle, format);
+            g.DrawString(message, Font, UiTheme.SharedBrush(UiTheme.Muted), ClientRectangle, format);
             return;
         }
-        int visible = Height / Row / 2 + 2;
+        int row = Row, visible = Height / row / 2 + 2;
         int origin = (int)center;
+        Color ink = UiTheme.Ink, glass = UiTheme.Glass;
         for (int i = Math.Max(0, origin - visible); i < Math.Min(lines.Count, origin + visible + 1); i++)
         {
-            int y = (int)(Height / 2f + (i - center) * Row - Row / 2f);
-            var row = new Rectangle(0, y, Width, Row);
-            float strength = i == current ? 1 : Math.Clamp(.72f - .115f * Math.Abs(i - center), .28f, .68f);
-            Color ink = UiTheme.Ink;
-            Color foreground = Color.FromArgb(
-                (int)(BackColor.R + (ink.R - BackColor.R) * strength),
-                (int)(BackColor.G + (ink.G - BackColor.G) * strength),
-                (int)(BackColor.B + (ink.B - BackColor.B) * strength));
-            if (i == current || i == hover)
+            int y = (int)(Height / 2f + (i - center) * row - row / 2f);
+            var bounds = new Rectangle(0, y, Width, row);
+            float strength = Strength(i, current, center);
+            Color foreground = highContrast ? i == current ? SystemColors.HighlightText : SystemColors.WindowText : Color.FromArgb(
+                (int)(glass.R + (ink.R - glass.R) * strength),
+                (int)(glass.G + (ink.G - glass.G) * strength),
+                (int)(glass.B + (ink.B - glass.B) * strength));
+            var plate = RectangleF.Inflate(bounds, -UiTheme.FocusInset(s) - 4 * s, -3 * s);
+            if (plate.Width > 0 && (i == current || i == hover))
             {
-                using var fill = new SolidBrush(Color.FromArgb(i == current ? 15 : 10, UiTheme.Accent));
-                var plate = Rectangle.Inflate(row, -8, -3);
-                if (plate.Width > 0) { using var edge = UiTheme.Round(plate, 9 * DeviceDpi / 96f); e.Graphics.FillPath(fill, edge); }
+                using var edge = UiTheme.Round(plate, UiTheme.Corner.Card * s);
+                Color fill = highContrast ? i == current ? SystemColors.Highlight : SystemColors.Window
+                    : Color.FromArgb(i == current ? UiTheme.IsLight ? 22 : 15 : UiTheme.IsLight ? 14 : 10, UiTheme.Accent);
+                g.FillPath(UiTheme.SharedBrush(fill), edge);
             }
-            if (i == cursor && Focused) ControlPaint.DrawFocusRectangle(e.Graphics, Rectangle.Inflate(row, -2, -2), foreground, BackColor);
-            row.Inflate(-(int)(12 * DeviceDpi / 96f), -3);
-            if (row.Width > 0)
-            {
-                using var inkBrush = new SolidBrush(foreground);
-                e.Graphics.DrawString(lines[i].Text, Font, inkBrush, row, format);
-            }
+            if (i == cursor && Focused && ShowFocusCues && plate.Width > 0) UiTheme.FocusRing(g, plate, UiTheme.Corner.Card * s, s);
+            var text = Rectangle.Inflate(bounds, -(int)(16 * s), -(int)(3 * s));
+            if (text.Width > 0) g.DrawString(lines[i].Text, Font, UiTheme.SharedBrush(foreground), text, format);
         }
     }
-    protected override void Dispose(bool disposing) { if (disposing) motion.Dispose(); base.Dispose(disposing); }
+
+    protected override AccessibleObject CreateAccessibilityInstance() => new LyricsAccessibility(this);
+    sealed class LyricsAccessibility(ImmersiveLyrics owner) : ControlAccessibleObject(owner)
+    {
+        public override AccessibleRole Role => AccessibleRole.List;
+        int Line => (uint)owner.cursor < (uint)owner.lines.Count ? owner.cursor : owner.current;
+        // The value is the line under the keyboard cursor (or the current line).
+        public override string? Value
+        {
+            get => (uint)Line < (uint)owner.lines.Count ? owner.lines[Line].Text : owner.plain.Visible ? "纯文本歌词" : owner.message;
+            set { }
+        }
+        public override string? Description => owner.lines.Count == 0 ? null
+            : $"第 {Math.Max(0, Line) + 1} 行，共 {owner.lines.Count} 行。上下方向键浏览，Enter 跳转到该行，End 回到当前";
+    }
+
+    protected override void Dispose(bool disposing) { if (disposing) { motion.Dispose(); } base.Dispose(disposing); }
 }
