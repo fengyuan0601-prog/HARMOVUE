@@ -115,6 +115,9 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
     }
 
     int P(float value) => Math.Max(1, (int)Math.Round(value * uiScale));
+    // Room for the keyboard focus ring (and its gap) left of the first column.
+    int FocusMargin => (int)Math.Ceiling(UiTheme.FocusInset(uiScale)) + P(LabelPad);
+    const float LabelPad = 5;
 
     public void ArrangeShelf()
     {
@@ -122,7 +125,7 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
         arranging = true;
         try
         {
-            int width = Math.Max(P(120), ClientSize.Width - P(videoMode ? 20 : 24));
+            int width = Math.Max(P(120), ClientSize.Width - P(videoMode ? 20 : 24) - FocusMargin);
             gap = P(videoMode ? 24 : 28);
             columns = videoMode ? Math.Clamp((width + gap) / P(224), 1, 5) : Math.Clamp((width + gap) / (P(176) + gap), 1, 6);
             edge = Math.Max(P(60), Math.Min(P(videoMode ? 260 : 200), (width - (columns - 1) * gap) / columns));
@@ -134,7 +137,7 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
             Size minimum = new(0, contentHeight + footerHeight);
             if (AutoScrollMinSize != minimum) AutoScrollMinSize = minimum;
             if (footer != null)
-                footer.SetBounds(AutoScrollPosition.X, AutoScrollPosition.Y + contentHeight, P(220), P(42));
+                footer.SetBounds(AutoScrollPosition.X + FocusMargin, AutoScrollPosition.Y + contentHeight, P(220), P(42));
         }
         finally { arranging = false; }
         Invalidate();
@@ -144,7 +147,7 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
     public Rectangle GetItemBounds(int index)
     {
         if (index < 0 || index >= items.Count) return Rectangle.Empty;
-        return new Rectangle(AutoScrollPosition.X + index % columns * (edge + gap),
+        return new Rectangle(AutoScrollPosition.X + FocusMargin + index % columns * (edge + gap),
             AutoScrollPosition.Y + P(12) + index / columns * rowHeight, edge, imageHeight + P(58));
     }
 
@@ -214,9 +217,9 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
         using var measurement = UiPerformance.MeasurePaint("paint_virtual_shelf");
         base.OnPaint(e);
         float fontScale = UiTheme.FontScale;
-        titleFont ??= new Font(Font.FontFamily, (videoMode ? 11 : 12) * fontScale, videoMode ? FontStyle.Regular : FontStyle.Bold);
-        detailFont ??= new Font(Font.FontFamily, (videoMode ? 9 : 10) * fontScale, FontStyle.Regular);
-        glyphFont ??= new Font(UiTheme.IconFamily, (videoMode ? 25 : 30) * fontScale, FontStyle.Regular);
+        titleFont ??= new Font(Font.FontFamily, (videoMode ? UiTheme.TypeScale.Body : UiTheme.TypeScale.Emphasis) * fontScale, videoMode ? FontStyle.Regular : FontStyle.Bold);
+        detailFont ??= new Font(Font.FontFamily, UiTheme.TypeScale.Label * fontScale, FontStyle.Regular);
+        glyphFont ??= new Font(UiTheme.IconFamily, (videoMode ? 25 : UiTheme.TypeScale.GlyphHero) * fontScale, FontStyle.Regular);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         int drawn = 0;
         foreach (int index in VisibleIndices())
@@ -234,7 +237,7 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
         VirtualShelfItem item = items[index];
         var cover = CoverBounds(bounds);
         var state = graphics.Save();
-        using (var rounded = UiTheme.Round(cover, 7 * uiScale))
+        using (var rounded = UiTheme.Round(cover, UiTheme.Corner.Cover * uiScale))
         {
             graphics.SetClip(rounded, CombineMode.Intersect);
             using var background = new LinearGradientBrush(cover, UiTheme.Elevated, UiTheme.Surface, 120f);
@@ -247,12 +250,16 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
                 graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 graphics.DrawImage(image, cover.Left + (cover.Width - width) / 2, cover.Top + (cover.Height - height) / 2, width, height);
             }
-            else TextRenderer.DrawText(graphics, item.Glyph, glyphFont, cover, UiTheme.Muted,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+            else
+            {
+                using var centred = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+                graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                graphics.DrawString(item.Glyph, glyphFont!, UiTheme.SharedBrush(UiTheme.Muted), cover, centred);
+            }
             if (double.IsFinite(item.Progress) && item.Progress > 0)
             {
                 int height = P(2);
-                using var track = new SolidBrush(UiTheme.Border); using var fill = new SolidBrush(UiTheme.Ink);
+                using var track = new SolidBrush(UiTheme.Track); using var fill = new SolidBrush(UiTheme.Ink);
                 graphics.FillRectangle(track, cover.Left, cover.Bottom - height, cover.Width, height);
                 graphics.FillRectangle(fill, cover.Left, cover.Bottom - height, (float)(cover.Width * Math.Clamp(item.Progress, 0, 1)), height);
             }
@@ -266,29 +273,39 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
         if (videoMode) PaintCoverFeedback(graphics, index, item, cover);
         var title = new Rectangle(bounds.Left, cover.Bottom + P(videoMode ? 10 : 11), edge, P(videoMode ? 25 : 24));
         var detail = new Rectangle(bounds.Left, cover.Bottom + P(videoMode ? 36 : 37), edge, P(videoMode ? 22 : 21));
-        const TextFormatFlags format = TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter;
-        TextRenderer.DrawText(graphics, item.Title, titleFont, title, UiTheme.Ink, format);
+        // GDI+ text keeps its alpha on the Acrylic surface (GDI text does not),
+        // so titles stay crisp in the light theme. Typographic layout starts
+        // the first glyph exactly at the cover's left edge.
+        graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        graphics.DrawString(item.Title, titleFont!, UiTheme.SharedBrush(UiTheme.Ink), title, LabelFormat);
         var text = details.TryGetValue(item.Id, out var changed) ? changed.Text : item.Detail;
-        TextRenderer.DrawText(graphics, text, detailFont, detail, changed.Color ?? UiTheme.Muted, format);
-        if (index == selected && Focused)
+        graphics.DrawString(text, detailFont!, UiTheme.SharedBrush(UiTheme.HighContrast ? UiTheme.Ink : changed.Color ?? UiTheme.Muted), detail, LabelFormat);
+        // Keyboard focus: the shared ring, outset from the labels with a gap
+        // so it never touches the first glyph. Selection without keyboard cues
+        // is shown on the artwork (rim or cover outline) instead.
+        if (index == selected && Focused && ShowFocusCues)
         {
-            var labelBounds = Rectangle.Union(title, detail);
-            if (!videoMode) ControlPaint.DrawFocusRectangle(graphics, labelBounds, UiTheme.Ink, UiTheme.Surface);
-            else
-            {
-                var frame = new Rectangle(labelBounds.X + P(1), labelBounds.Y - P(2),
-                    labelBounds.Width - P(2), labelBounds.Height + P(2));
-                using var focus = new Pen(SystemInformation.HighContrast ? SystemColors.Highlight : Color.FromArgb(230, UiTheme.Ink), P(1));
-                using var path = UiTheme.Round(frame, 4 * uiScale);
-                graphics.DrawPath(focus, path);
-            }
+            var labels = RectangleF.Union(title, detail);
+            labels.Inflate(P(LabelPad), -P(1));
+            UiTheme.FocusRing(graphics, labels, UiTheme.Corner.Small * uiScale, uiScale);
         }
+    }
+
+    static readonly StringFormat LabelFormat = CreateLabelFormat();
+    static StringFormat CreateLabelFormat()
+    {
+        var format = (StringFormat)StringFormat.GenericTypographic.Clone();
+        format.LineAlignment = StringAlignment.Center;
+        format.Trimming = StringTrimming.EllipsisCharacter;
+        format.FormatFlags |= StringFormatFlags.NoWrap;
+        format.FormatFlags &= ~StringFormatFlags.LineLimit;
+        return format;
     }
 
     int HitIndex(Point point)
     {
         if (!ClientRectangle.Contains(point)) return -1;
-        int x = point.X - AutoScrollPosition.X, y = point.Y - AutoScrollPosition.Y - P(12);
+        int x = point.X - AutoScrollPosition.X - FocusMargin, y = point.Y - AutoScrollPosition.Y - P(12);
         if (x < 0 || y < 0) return -1;
         int column = x / Math.Max(1, edge + gap), row = y / Math.Max(1, rowHeight);
         int index = row * columns + column;
@@ -334,7 +351,10 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
     }
     protected override void OnHandleDestroyed(EventArgs e)
     {
-        if (!disposed) ResetCoverFeedback();
+        // Workers for this handle can no longer post back. Retire them by
+        // generation so activeWorkers is released and a recreated handle
+        // resumes loading artwork for the page.
+        if (!disposed) { ResetCoverFeedback(); RestartCoverRequests(); }
         base.OnHandleDestroyed(e);
     }
     protected override void OnMouseClick(MouseEventArgs e)
@@ -429,7 +449,7 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
                     {
                         lock (resultGate) if (result != null && !postedImages.Remove(result)) return;
                         if (disposed || generation != revision) { result?.Dispose(); return; }
-                        requested.Remove(index); activeWorkers--;
+                        requested.Remove(index); activeWorkers = Math.Max(0, activeWorkers - 1);
                         if (reload.Contains(index)) { result?.Dispose(); PumpCovers(); return; }
                         if (covers.Remove(index, out var earlier)) earlier?.Dispose();
                         if (cacheNodes.Remove(index, out var oldNode)) cacheOrder.Remove(oldNode);

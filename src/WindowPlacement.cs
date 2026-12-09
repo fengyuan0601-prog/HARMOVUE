@@ -86,7 +86,7 @@ public sealed partial class MainWindow
     {
         if (!IsHandleCreated) return;
         // Video presentation and browse fullscreen keep the real frame aside.
-        (Rectangle bounds, FormWindowState state) = immersiveVideo ? (presentationBounds, presentationWindowState)
+        (Rectangle bounds, FormWindowState state) = immersiveVideo && full ? (videoFullscreenBounds, videoFullscreenState)
             : full ? (priorBounds, priorWindowState)
             : (WindowState == FormWindowState.Normal ? Bounds : RestoreBounds, WindowState);
         if (bounds.Width <= 0 || bounds.Height <= 0) return;

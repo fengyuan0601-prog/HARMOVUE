@@ -39,7 +39,16 @@ internal sealed class NativeWarmup : IDisposable
     {
         token.ThrowIfCancellationRequested();
         Diagnostics.TracePlayback("managed warmup wait begin");
-        Completion.GetAwaiter().GetResult(); // Existing engine worker only; no UI await/wait.
+        // Existing engine worker only; no UI await/wait. The warmup is purely an
+        // optimisation: if it failed in an unexpected way, record that and load
+        // the player anyway. A faulted warmup must never make every later load
+        // attempt in this process fail. The helper ran in a kill-on-close job
+        // that is already closed, so it cannot keep running alongside us.
+        try { Completion.GetAwaiter().GetResult(); }
+        catch (Exception error) when (error is not OperationCanceledException || !token.IsCancellationRequested)
+        {
+            Diagnostics.TracePlayback("managed warmup failed; loading without it", detail: error.GetType().Name + " " + error.HResult.ToString("X8"));
+        }
         token.ThrowIfCancellationRequested();
         Diagnostics.TracePlayback("managed warmup wait end");
     }
@@ -53,8 +62,8 @@ internal sealed class NativeWarmup : IDisposable
         catch (IOException error) { Unavailable("I/O", error.HResult); }
         catch (UnauthorizedAccessException error) { Unavailable("permission", error.HResult); }
         catch (ArgumentException error) { Unavailable("argument", error.HResult); }
-        // A handle-wait failure means quiescence was not demonstrated. Keep this
-        // task faulted rather than starting a competing native load in that case.
+        // Any other failure leaves this task faulted for diagnostics only;
+        // WaitBeforeNativeLoad records it and proceeds with the real load.
         finally { Diagnostics.TracePlayback("managed warmup completion"); }
     }
 

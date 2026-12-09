@@ -301,71 +301,16 @@ public sealed partial class MainWindow
         finally { busyOperation = null; DismissNotice("busy"); }
     }
 
-    sealed record PreparedPlaylist(List<Media> Pending, List<MediaList> Lists, int Offline, int Skipped);
-
-    // Reads and probes a playlist on the thread pool; the library is changed
-    // afterwards on the UI thread. Network locations are never fetched.
-    static PreparedPlaylist PreparePlaylist(List<Media> library, string file, CancellationToken cancel)
-    {
-        string directory = Path.GetDirectoryName(Path.GetFullPath(file))!;
-        var music = new MediaList { Name = Path.GetFileNameWithoutExtension(file) };
-        var video = new MediaList { Name = music.Name, Video = true };
-        var physical = library.Where(m => m.Cue == "").GroupBy(m => m.Path, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
-        var pending = new List<Media>();
-        int offline = 0, skipped = 0;
-        foreach (string line in Scanner.Text(file).Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0 && !s.StartsWith('#')))
-        {
-            cancel.ThrowIfCancellationRequested();
-            try
-            {
-                string value = line;
-                if (Uri.TryCreate(value, UriKind.Absolute, out var uri) && !Path.IsPathRooted(value))
-                {
-                    if (!uri.IsFile) { skipped++; continue; }
-                    value = uri.LocalPath;
-                }
-                else if (value.StartsWith("file:", StringComparison.OrdinalIgnoreCase)) value = new Uri(value).LocalPath;
-                string path = Path.GetFullPath(value, directory);
-                if (!Scanner.IsMediaPath(path)) { skipped++; continue; }
-                if (!physical.TryGetValue(path, out var media))
-                {
-                    media = File.Exists(path) ? Scanner.Read(path) : new Media { Path = path, Title = Path.GetFileNameWithoutExtension(path), Kind = Scanner.IsVideoPath(path) ? "video" : "music" };
-                    physical[path] = media; pending.Add(media);
-                }
-                if (!media.Online) offline++;
-                (media.Kind == "video" ? video : music).Items.Add(media.Id);
-            }
-            catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException or NotSupportedException or UriFormatException) { skipped++; }
-        }
-        var lists = new[] { music, video }.Where(l => l.Items.Count > 0).ToList();
-        if (lists.Count == 2) { music.Name += " · 音乐"; video.Name += " · 视频"; }
-        return new(pending, lists, offline, skipped);
-    }
-
-    // MERGE (track b): PreparePlaylist duplicates PlaylistFiles parsing without
-    // mutating the store; switch to PlaylistFiles.ImportAsync once merged.
     async Task ImportPlaylistFile(string file)
     {
-        PreparedPlaylist? prepared = null;
-        bool ok = await RunLibraryOperation("导入歌单", async () =>
-        {
-            var library = store.Media;
-            prepared = await Task.Run(() => PreparePlaylist(library, file, coverLifetime.Token), coverLifetime.Token);
-        });
+        PlaylistFiles.ImportResult? prepared = null;
+        bool ok = await RunLibraryOperation("导入歌单", async () => prepared = await PlaylistFiles.ImportAsync(store, file, coverLifetime.Token));
         if (!ok || prepared == null || shuttingDown) return;
-        try
-        {
-            store.Upsert(prepared.Pending);
-            // Upsert may merge a probed file into an existing record; refer to the stored ids.
-            var byKey = store.Media.ToDictionary(m => m.Key);
-            var ids = prepared.Pending.ToDictionary(m => m.Id, m => byKey.TryGetValue(m.Key, out var stored) ? stored.Id : m.Id);
-            foreach (var list in prepared.Lists) list.Items = list.Items.Select(id => ids.GetValueOrDefault(id, id)).ToList();
-            foreach (var list in prepared.Lists)
-                if (ValidateListName(list.Name, list.Video, null) != null) list.Name = UniqueListName(list.Name, list.Video);
-            store.State.Lists.AddRange(prepared.Lists);
-            store.SaveState();
-        }
-        catch (Exception error) { ReportError(error, "导入歌单失败："); return; }
+        // Imported names follow the same uniqueness rule as names typed by hand.
+        bool renamed = false;
+        foreach (var list in prepared.Lists)
+            if (ValidateListName(list.Name, list.Video, list) != null) { list.Name = UniqueListName(list.Name, list.Video); renamed = true; }
+        if (renamed) store.SaveState();
         if (page == "歌单与集合") RefreshCurrentPage();
         int count = prepared.Lists.Sum(l => l.Items.Count);
         string detail = string.Join("，", new[] { prepared.Offline > 0 ? $"离线 {prepared.Offline} 项" : "", prepared.Skipped > 0 ? $"跳过 {prepared.Skipped} 项（网络地址、不支持或无效路径）" : "" }.Where(s => s.Length > 0));

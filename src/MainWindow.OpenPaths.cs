@@ -8,14 +8,10 @@ namespace LocalMedia;
 // other file is skipped and reported. Pure, so it is tested headlessly.
 sealed record OpenRequest(string[] Media, string[] Cues, string[] Playlists, string[] Folders, int Unsupported, int Missing)
 {
-    static readonly HashSet<string> playlistExtensions = new([".m3u", ".m3u8"], StringComparer.OrdinalIgnoreCase);
-    // Scanner.IsMediaPath is the shared extension list.
-    // MERGE (track b): replace these three checks with Scanner.Classify(path)
-    // (None/Media/Cue/Playlist), Scanner.IsOpenablePath and Scanner.IsPlaylistPath.
-    internal static bool IsMedia(string path) => Scanner.IsMediaPath(path);
-    internal static bool IsCue(string path) => Path.GetExtension(path).Equals(".cue", StringComparison.OrdinalIgnoreCase);
-    internal static bool IsPlaylist(string path) => playlistExtensions.Contains(Path.GetExtension(path));
-    internal static bool IsOpenable(string path) => IsMedia(path) || IsCue(path) || IsPlaylist(path);
+    // Scanner.Classify is the shared rule for explicit opens.
+    internal static bool IsCue(string path) => Scanner.Classify(path) == Scanner.OpenKind.Cue;
+    internal static bool IsPlaylist(string path) => Scanner.IsPlaylistPath(path);
+    internal static bool IsOpenable(string path) => Scanner.IsOpenablePath(path);
 
     internal static OpenRequest Classify(IEnumerable<string> paths, Func<string, bool> directoryExists, Func<string, bool> fileExists)
     {

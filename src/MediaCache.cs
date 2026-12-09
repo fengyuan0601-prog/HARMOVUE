@@ -41,22 +41,47 @@ public static class MediaCache
         string full = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         if (!Path.GetFileName(full).Equals("cache", StringComparison.OrdinalIgnoreCase))
             throw new IOException("缓存操作仅允许播放器的 cache 目录。");
-        CheckChain(full);
-        if (create) { Directory.CreateDirectory(full); CheckChain(full); }
+        CheckChain(full, full);
+        if (create) { Directory.CreateDirectory(full); CheckChain(full, full); }
         return full;
     }
-    static void CheckChain(string path)
+    // Eviction deletes files, so no link may redirect it out of the cache tree:
+    // the cache folder itself and everything below it must be real folders and
+    // files. Links above the cache folder (Data moved behind a junction, a
+    // profile folder redirected to another drive) do not change which files
+    // are inside the tree and are allowed (D6).
+    internal static void CheckChain(string path, string root)
     {
-        for (string? current = path; current != null; current = Path.GetDirectoryName(current))
+        string top = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        if (!full.Equals(top, StringComparison.OrdinalIgnoreCase) && !full.StartsWith(top + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("缓存操作超出了播放器的 cache 目录。");
+        for (string? current = full; current != null && current.Length >= top.Length; current = Path.GetDirectoryName(current))
+        {
             if ((Directory.Exists(current) || File.Exists(current)) && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("缓存位置包含链接目录，已停止操作以保护原文件。");
+            if (current.Length == top.Length) break;
+        }
+    }
+
+    // A cache file name derived from an id or key. Ids are GUIDs in every
+    // library this version loads, but a name never comes straight from data:
+    // anything but [A-Za-z0-9_-] (max 64) is replaced by its SHA-256, so no
+    // "..", separator, drive or device name can leave the cache folder (S1).
+    public static string EntryPath(string cacheDirectory, string key, string extension)
+    {
+        bool plain = key.Length is > 0 and <= 64 && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
+        string name = plain ? key : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)));
+        if (extension.Length > 0 && (extension[0] != '.' || extension.Length > 16 || !extension[1..].All(char.IsAsciiLetterOrDigit)))
+            throw new ArgumentException("缓存扩展名无效。", nameof(extension));
+        return Path.Combine(Path.GetFullPath(cacheDirectory), name + extension);
     }
     static string Destination(string root, string path)
     {
         string full = Path.GetFullPath(path);
         if (!string.Equals(Path.GetDirectoryName(full), root, StringComparison.OrdinalIgnoreCase))
             throw new IOException("生成缓存必须直接位于播放器缓存目录。");
-        CheckChain(full);
+        CheckChain(full, root);
         return full;
     }
     internal static string NativeShaderDirectory(string directory)
@@ -64,7 +89,7 @@ public static class MediaCache
         string root = Root(directory, create: true);
         string destination = Destination(root, Path.Combine(root, "mpv-shaders"));
         Directory.CreateDirectory(destination);
-        CheckChain(destination);
+        CheckChain(destination, root);
         return destination;
     }
     static IEnumerable<FileInfo> Files(string root)
@@ -85,7 +110,7 @@ public static class MediaCache
             if (state.Pins.ContainsKey(file.FullName)) continue;
             try
             {
-                CheckChain(file.FullName);
+                CheckChain(file.FullName, root);
                 long size = file.Length; file.Delete(); used -= size; state.Uses.Remove(file.FullName);
             }
             catch (IOException) { } catch (UnauthorizedAccessException) { }
@@ -139,7 +164,7 @@ public static class MediaCache
             {
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 { write(stream); if (stream.Length != length) throw new IOException("生成缓存大小发生变化，未发布不完整文件。"); stream.Flush(); }
-                CheckChain(path); File.Move(temporary, path, overwrite: false);
+                CheckChain(path, root); File.Move(temporary, path, overwrite: false);
                 state.Uses[path] = DateTime.UtcNow;
                 if (pin) lease = Pin(state, path);
                 return true;
@@ -150,9 +175,10 @@ public static class MediaCache
     public sealed class Workspace : IDisposable
     {
         readonly CacheState state;
+        readonly string root;
         int disposed;
         public string DirectoryPath { get; }
-        internal Workspace(object owner, string path) { state = (CacheState)owner; DirectoryPath = path; }
+        internal Workspace(object owner, string root, string path) { state = (CacheState)owner; this.root = root; DirectoryPath = path; }
         public void Dispose()
         {
             if (Interlocked.Exchange(ref disposed, 1) != 0) return;
@@ -162,8 +188,8 @@ public static class MediaCache
                 // reparse point, and never a path supplied by a media record.
                 try
                 {
-                    CheckChain(DirectoryPath);
-                    foreach (var file in Files(DirectoryPath)) { CheckChain(file.FullName); file.Delete(); }
+                    CheckChain(DirectoryPath, root);
+                    foreach (var file in Files(DirectoryPath)) { CheckChain(file.FullName, root); file.Delete(); }
                     if (Directory.Exists(DirectoryPath)) Directory.Delete(DirectoryPath);
                 }
                 catch (IOException) { } catch (UnauthorizedAccessException) { }
@@ -182,7 +208,7 @@ public static class MediaCache
             if (!MakeRoom(state, root, WorkspaceBytes)) return null;
             string path = Path.Combine(root, ".work-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(path); state.Workspaces.Add(path);
-            return new Workspace(state, path);
+            return new Workspace(state, root, path);
         }
     }
     public static Task<long> GetSizeAsync(string directory) => Task.Run(() =>
@@ -197,7 +223,7 @@ public static class MediaCache
             foreach (var file in Files(root))
             {
                 if (state.Pins.ContainsKey(file.FullName) || Working(state, file.FullName)) continue;
-                try { CheckChain(file.FullName); file.Delete(); state.Uses.Remove(file.FullName); }
+                try { CheckChain(file.FullName, root); file.Delete(); state.Uses.Remove(file.FullName); }
                 catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
     });

@@ -883,7 +883,7 @@ public sealed partial class MainWindow : Form
         if (m.CoverPath.Length > 0) Item("使用自动封面", () => { m.CoverPath = ""; store.SaveMetadata(m); footerMediaId = null; Render(); UpdatePlayerChrome(); });
         if (ArtworkQuery.From(m) is { } artworkQuery && artwork.Credit(artworkQuery) is { } credit) Item("在线封面来源", () => ShowArtworkCredit(credit));
         Item("详情", () => { if (page == "视频库" && m.Kind == "video") { ShowVideoDetails(m); return; } ShowMediaDetails(m); });
-        Item("重新定位文件…", () => { using var f = new OpenFileDialog { Title = "为“" + m.Title + "”选择新位置" }; if (f.ShowDialog() == DialogResult.OK) { /* MERGE (track b): RelinkFile returns List<VideoRelink>; pass it to player.ApplyVideoRelinks. */ store.RelinkFile(m, f.FileName); RefreshCurrentPage(); if (m.Kind == "video") RequestVideoFileCheck(force: true); } });
+        Item("重新定位文件…", () => { using var f = new OpenFileDialog { Title = "为“" + m.Title + "”选择新位置" }; if (f.ShowDialog() == DialogResult.OK) { var relinks = store.RelinkFile(m, f.FileName); if (relinks.Count > 0) player.ApplyVideoRelinks(relinks); RefreshCurrentPage(); if (m.Kind == "video") RequestVideoFileCheck(force: true); } });
         return menu;
     }
     void Lists() => BuildCollectionsPage();
@@ -1041,8 +1041,7 @@ public sealed partial class MainWindow : Form
                 d.GetProperty("name").GetString() == "auto" ? "跟随 Windows 默认输出设备" : d.GetProperty("description").GetString() ?? "音频设备"));
             var name = Choose("音频输出设备", options, store.State.Device);
             if (name == null) return;
-            player.Engine.Set("pause", "yes");
-            player.Engine.Set("audio-device", name);
+            player.SelectOutputDevice(name);
             store.State.Device = name;
             store.SaveState();
             status.Text = "输出设备已选择，点击播放恢复。";
@@ -1095,30 +1094,6 @@ public sealed partial class MainWindow : Form
         toolbar.Visible = true;
         if (render) Render();
         LayoutChrome();
-    }
-    void OpenVideoMini()
-    {
-        if (miniActive) return;
-        if (immersiveVideo) ExitVideoPresentation();
-        miniActive = true;
-        bool videoMode=player.Current?.Kind=="video";
-        var mini = new Form { Text = "HARMOVUE · 迷你播放器", Icon = Brand.AppIcon(), AutoScaleMode=AutoScaleMode.None,Size = new Size((int)(600*dpiFactor), (int)(400*dpiFactor)), TopMost = true, BackColor = BackColor, ForeColor = ForeColor, Font = Font, StartPosition = FormStartPosition.CenterScreen };
-        var label = new GlassLabel { Dock = DockStyle.Top, Height = 55, AutoEllipsis = true };
-        var actions = new GlassFlowPanel { Dock = videoMode?DockStyle.Bottom:DockStyle.Fill,Height=50 };
-        actions.Controls.Add(Button(videoMode ? "上一个" : "上一首", () => Transport(() => player.Next(true))));
-        actions.Controls.Add(Button("播放 / 暂停", TogglePlayback));
-        actions.Controls.Add(Button(videoMode ? "下一个" : "下一首", () => Transport(() => player.Next())));
-        actions.Controls.Add(Button("返回主窗口", () => mini.Close()));
-        mini.Controls.Add(actions);
-        mini.Controls.Add(label);
-        foreach(Control c in mini.Controls)c.Scale(new SizeF(dpiFactor,dpiFactor));
-        if(videoMode){stage.Controls.Remove(video);mini.Controls.Add(video);video.BringToFront();mini.FormClosing+=(_,_)=>{mini.Controls.Remove(video);stage.Controls.Add(video);};}
-        var refresh = new System.Windows.Forms.Timer { Interval = 400 };
-        refresh.Tick += (_, _) => label.Text = (player.Current?.Title ?? "尚未播放") + "\n" + Time(player.Current?.Position ?? 0);
-        mini.FormClosed += (_, _) => { refresh.Dispose(); miniActive = false; Show(); Activate(); SyncVideoPresentation(); };
-        refresh.Start();
-        mini.Show();
-        Hide();
     }
     void Settings() => BuildSettingsPage();
     void AddRoot()
@@ -1289,7 +1264,7 @@ public sealed partial class MainWindow : Form
             }
             if (image == null && source.Kind == "video")
             {
-                string cache = Path.Combine(source.CacheDirectory, source.Id + ".jpg"); // MERGE (track b): MediaCache.EntryPath(source.CacheDirectory, source.Id, ".jpg")
+                string cache = MediaCache.EntryPath(source.CacheDirectory, source.Id, ".jpg");
                 image = TryCoverFile(cache);
                 if (image == null && File.Exists(source.Path))
                 {
@@ -1427,7 +1402,10 @@ public sealed partial class MainWindow : Form
 
     protected override void WndProc(ref Message m)
     {
+        if (HandleVideoFrameMessage(ref m)) return;
         if (m.Msg == 0x001A) { ResetVideoCoverFeedback(); RefreshVideoControlTint(); }
+        // High contrast switched on/off or its colours changed: rebuild the palette.
+        if (m.Msg is 0x001A or 0x0015 && IsHandleCreated && UiTheme.SystemAppearanceChanged) BeginInvoke(ApplyAppearance);
         if (UiAccessibility.Exiting && m.Msg == 0x003D) { m.Result = 0; return; }
         if (m.Msg == 0x0319 && player != null && ((int)((m.LParam.ToInt64() >> 16) & 0x0fff)) == 1)
         {

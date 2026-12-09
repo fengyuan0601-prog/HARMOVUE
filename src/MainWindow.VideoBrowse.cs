@@ -203,8 +203,7 @@ public sealed partial class MainWindow
         if (videoDetails != null) return;
         float scale = dpiReady ? dpiFactor : DeviceDpi / 96f;
         int P(float n) => (int)Math.Round(n * scale);
-        Color fill = SystemInformation.HighContrast ? SystemColors.Window
-            : UiTheme.IsLight ? Color.FromArgb(244, 246, 249) : Color.FromArgb(33, 37, 44);
+        Color fill = UiTheme.DetailSurface;
         var panel = new VideoControlSurface(translucent: false)
         {
             BackColor = fill, AccessibleName = "视频详情", AccessibleRole = AccessibleRole.Pane

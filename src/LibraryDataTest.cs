@@ -158,6 +158,7 @@ static class LibraryDataTest
 
         LyricsVideoLibraryTest.Run(data, Check);
         ArtworkAuditTest.Run(data, Check);
+        DataSafetyTest.Run(data, Check);
         results.Add("Data/file-service checks only; no GUI, physical audio or picture claim.");
         File.WriteAllLines(Path.Combine(data, "library-data-test.txt"), results);
     }

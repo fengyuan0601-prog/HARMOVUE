@@ -44,6 +44,11 @@
   <ItemGroup>
     <Content Include="..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Explorer file-type icons, referenced by the installer's LocalMedia.Audio / LocalMedia.Video ProgIDs. -->
+    <Content Include="..\brand\assets\icon\harmovue-audio.ico" Link="icons\audio.ico" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <Content Include="..\brand\assets\icon\harmovue-video.ico" Link="icons\video.ico" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
   <Target Name="MapGeneratedSourcePaths" BeforeTargets="CoreCompile">
     <PropertyGroup>
       <AbsoluteIntermediatePath>$([System.IO.Path]::GetFullPath('$(BaseIntermediateOutputPath)', '$(MSBuildProjectDirectory)'))</AbsoluteIntermediatePath>

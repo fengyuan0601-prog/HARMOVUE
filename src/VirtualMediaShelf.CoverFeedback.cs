@@ -176,11 +176,10 @@ internal sealed partial class VirtualMediaShelf
         {
             var badge = new Rectangle(cover.Left + P(8), cover.Top + P(8), P(23), P(23));
             using var shape = UiTheme.Round(badge, 6 * uiScale);
-            using var fill = new SolidBrush(Color.FromArgb(224, 24, 30, 38));
-            graphics.FillPath(fill, shape);
-            badgeFont ??= new Font(UiTheme.IconFamily, 10 * UiTheme.FontScale, FontStyle.Regular);
-            TextRenderer.DrawText(graphics, UiTheme.Play, badgeFont, badge, Color.White,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+            graphics.FillPath(UiTheme.SharedBrush(UiTheme.ArtworkBadge), shape);
+            badgeFont ??= new Font(UiTheme.IconFamily, UiTheme.TypeScale.GlyphSmall * UiTheme.FontScale, FontStyle.Regular);
+            using var centred = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+            graphics.DrawString(UiTheme.Play, badgeFont, UiTheme.SharedBrush(UiTheme.ArtworkBadgeInk), badge, centred);
         }
     }
 }

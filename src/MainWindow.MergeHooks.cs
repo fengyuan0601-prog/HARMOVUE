@@ -3,17 +3,15 @@
 
 namespace LocalMedia;
 
-// MERGE HOOKS (track c2 ↔ track b, rel/1.1.2-b). Each member below is the
-// pre-merge fallback so this branch builds on its own; the line after
-// "MERGE:" is the body to use once track b's Store/Media APIs are merged.
+// Small adapters over the Store/Media data-safety APIs used by the main window.
 public sealed partial class MainWindow
 {
     // Restored records on network shares are held offline without probing.
-    static bool HeldOffline(Media media) => false; // MERGE: => media.NetworkHold;
+    static bool HeldOffline(Media media) => media.NetworkHold;
 
-    int RestoreHeldNetworkLocations => 0; // MERGE: => store.LastRestoreHeldNetworkLocations;
+    int RestoreHeldNetworkLocations => store.LastRestoreHeldNetworkLocations;
 
-    (int Count, string? File) QuarantinedRecords => (0, null); // MERGE: => (store.QuarantinedRecords, store.QuarantineFile);
+    (int Count, string? File) QuarantinedRecords => (store.QuarantinedRecords, store.QuarantineFile);
 
     // Shown once after startup when damaged records were set aside.
     void ShowQuarantineNotice()

@@ -62,10 +62,14 @@ sealed class SettingsToggle : Control
         var bounds = new RectangleF((Width - 44 * scale) / 2, (Height - 24 * scale) / 2, 44 * scale, 24 * scale);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         using var path = UiTheme.Round(bounds, 12 * scale);
-        using (var track = new SolidBrush(Checked ? UiTheme.Accent : UiTheme.Border)) e.Graphics.FillPath(track, path);
-        using (var thumb = new SolidBrush(Checked ? UiTheme.Surface : UiTheme.Ink))
-            e.Graphics.FillEllipse(thumb, bounds.X + (Checked ? 23 : 3) * scale, bounds.Y + 3 * scale, 18 * scale, 18 * scale);
-        if (Focused && ShowFocusCues) { using var focus = new Pen(UiTheme.Ink, scale); e.Graphics.DrawRectangle(focus, 1, 1, Width - 3, Height - 3); }
+        bool enabled = Enabled;
+        // Off state uses the Track role (>= 3:1 on glass) so the switch reads
+        // as a control, not as a floating dot; disabled is flat and neutral.
+        Color track = !enabled ? UiTheme.DisabledFill : Checked ? UiTheme.Accent : UiTheme.Track;
+        Color thumb = !enabled ? UiTheme.Disabled : Checked ? UiTheme.PrimaryInk : UiTheme.IsLight && !UiTheme.HighContrast ? Color.White : UiTheme.Surface;
+        e.Graphics.FillPath(UiTheme.SharedBrush(track), path);
+        e.Graphics.FillEllipse(UiTheme.SharedBrush(thumb), bounds.X + (Checked ? 23 : 3) * scale, bounds.Y + 3 * scale, 18 * scale, 18 * scale);
+        if (Focused && ShowFocusCues) UiTheme.FocusRing(e.Graphics, bounds, 12 * scale, scale);
     }
     protected override AccessibleObject CreateAccessibilityInstance() => new ToggleAccessibility(this);
     sealed class ToggleAccessibility(SettingsToggle owner) : ControlAccessibleObject(owner)
@@ -135,7 +139,7 @@ sealed class SettingsDialog : Form
         ClientSize = new Size(P(size.Width), P(size.Height)); BackColor = UiTheme.Surface; ForeColor = UiTheme.Ink;
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false; Padding = new Padding(P(28));
-        headingFont = new Font(font.FontFamily, 18);
+        headingFont = new Font(font.FontFamily, UiTheme.TypeScale.Section * UiTheme.FontScale);
         var header = new Panel { Dock = DockStyle.Top, Height = P(description.Length == 0 ? 54 : 88), BackColor = BackColor };
         var heading = new Label { Text = title, Font = headingFont, ForeColor = UiTheme.Ink, Dock = DockStyle.Top, Height = P(36) };
         var hint = new Label { Text = description, Font = font, ForeColor = UiTheme.Muted, Dock = DockStyle.Fill };
@@ -172,11 +176,21 @@ sealed class SettingsChoiceList : ListBox
         if (e.Index < 0 || e.Index >= Items.Count) return;
         float scale = DeviceDpi / 96f;
         bool selected = (e.State & DrawItemState.Selected) != 0;
-        using (var background = new SolidBrush(selected ? UiTheme.Elevated : BackColor)) e.Graphics.FillRectangle(background, e.Bounds);
-        using var ink = new SolidBrush(ForeColor);
+        using (var background = new SolidBrush(BackColor)) e.Graphics.FillRectangle(background, e.Bounds);
+        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        if (selected)
+        {
+            using var plate = UiTheme.Round(RectangleF.Inflate(e.Bounds, -UiTheme.FocusInset(scale) - 2 * scale, -UiTheme.FocusInset(scale) - 2 * scale), UiTheme.Corner.Control * scale);
+            e.Graphics.FillPath(UiTheme.SharedBrush(UiTheme.AccentSoft), plate);
+        }
+        using var ink = new SolidBrush(selected ? UiTheme.SelectionInk : ForeColor);
         using var format = new StringFormat { LineAlignment = StringAlignment.Center };
         e.Graphics.DrawString(Items[e.Index].ToString(), Font, ink, new RectangleF(e.Bounds.X + 16 * scale, e.Bounds.Y, e.Bounds.Width - 32 * scale, e.Bounds.Height), format);
-        if ((e.State & DrawItemState.Focus) != 0) e.DrawFocusRectangle();
+        if ((e.State & DrawItemState.Focus) != 0 && (e.State & DrawItemState.NoFocusRect) == 0 && ShowFocusCues)
+        {
+            float inset = UiTheme.FocusInset(scale);
+            UiTheme.FocusRing(e.Graphics, RectangleF.Inflate(e.Bounds, -inset - 2 * scale, -inset - 2 * scale), UiTheme.Corner.Control * scale, scale);
+        }
     }
 }
 

@@ -42,6 +42,7 @@ public sealed partial class Playback
         currentSource = null; currentEntry = null; currentPosition = 0; fillCursor = 0;
         consecutiveOpenFailures = 0; queueAccessStopped = false;
         awaitingOutputEntry = readyOutputEntry = null;
+        segmentLoopEntry = manualAbLoopEntry = null;
     }
 
     void AddNative(int logical, double offset = 0, bool startIfEmpty = true)
@@ -117,11 +118,18 @@ public sealed partial class Playback
 
     void SelectQueueIndex(int logical, bool userInitiated)
     {
-        if (logical < 0 || logical >= nativeQueue.Count) throw new ArgumentOutOfRangeException(nameof(logical));
-        if (userInitiated && queueAccessStopped)
+        if (userInitiated && SessionDormant)
         {
-            StartSession(store.State.Active, false, logicalIndex: logical);
+            // The queue page shows the saved queue before any native session
+            // exists. A row selection starts that session at the chosen row.
+            if (logical < 0 || logical >= Session.Queue.Count) return;
+            StartSession(store.State.Active, logical == Session.Index && Current == null, logicalIndex: logical);
             return;
+        }
+        if (logical < 0 || logical >= nativeQueue.Count)
+        {
+            if (userInitiated) return; // A stale row from a queue that just changed.
+            throw new ArgumentOutOfRangeException(nameof(logical));
         }
         if (userInitiated) consecutiveOpenFailures = 0;
         CancelPendingSeek();
@@ -132,7 +140,7 @@ public sealed partial class Playback
         {
             AddNative(logical); EnsureSuccessors(logical);
             PruneAfterForwardBlock(logical);
-            ApplyRepeatPolicy();
+            ApplyRepeatPolicy(nativeQueue[logical]);
             Engine.Set("playlist-pos", nativeOrder.BinarySearch(logical));
         }
         finally { Engine.Set("pause", paused ? "yes" : "no"); }

@@ -58,6 +58,16 @@ static class SubtitleServiceTest
             player.Play([unicodeMedia], unicodeMedia);
             Expect(player, "UTF16 中文字幕", "UTF16 BE BOM sidecar normalized and decoded by libmpv");
         }
+        // Sidecar discovery: exact stem, or stem plus language/tag segments only.
+        string discover = Path.Combine(fixture, "discover"); Directory.CreateDirectory(discover);
+        string movie = Path.Combine(discover, "Movie.mkv"); File.WriteAllText(movie, "generated placeholder");
+        string[] belongs = ["Movie.srt", "Movie.zh.srt", "Movie.chs&eng.ass", "Movie.forced.en.srt", "Movie.zh-Hans.srt", "Movie.简体.srt"];
+        string[] foreign = ["Movie.2.zh.srt", "Movie.2.srt", "Movie.Extended.srt", "Movie.part2.zh.srt", "Movie 2.srt", "Movies.srt"];
+        foreach (string name in belongs.Concat(foreign)) File.WriteAllText(Path.Combine(discover, name), Srt("discovery fixture"), new UTF8Encoding(false));
+        var found = Subtitles.Discover(new Media { Path = movie, Kind = "video" }).Select(p => Path.GetFileName(p)!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (!found.SetEquals(belongs)) throw new Exception("字幕发现匹配错误：" + string.Join(", ", found.Order()));
+        if (Subtitles.Language(movie, Path.Combine(discover, "Movie.forced.en.srt")) != "en") throw new Exception("字幕语言标签解析错误");
+        evidence.Add("PASS subtitle discovery accepts exact stem and language/tag sidecars, rejects Movie.2.zh.srt and other titles");
         evidence.Add("Actual production playback service and libmpv subtitle decoding with null outputs; no physical picture/sound claim.");
         File.WriteAllLines(Path.Combine(data, "subtitle-service-test.txt"), evidence);
     }

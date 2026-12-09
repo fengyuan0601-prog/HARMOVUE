@@ -71,7 +71,7 @@ public sealed partial class MainWindow
         if (IsDisposed || shuttingDown) return;
         notices.RemoveAll(n => n.Key == key);
         notices.Add(new Notice(key, text, level, actionText, action, level == NoticeLevel.Warning ? DateTime.MaxValue : DateTime.Now.AddSeconds(seconds)));
-        UiAccessibilityNotify(text);
+        UiAccessibility.Announce(noticeText is { IsDisposed: false } host ? host : status, text, important: level == NoticeLevel.Warning);
         UpdateNoticeBanner();
     }
     internal void DismissNotice(string key)
@@ -100,12 +100,6 @@ public sealed partial class MainWindow
         noticePlate.Invalidate(true);
     }
     Padding ScaledPadding(int l, int t, int r, int b) { float s = dpiReady ? dpiFactor : 1; return new Padding((int)(l * s), (int)(t * s), (int)(r * s), (int)(b * s)); }
-
-    void UiAccessibilityNotify(string text)
-    {
-        try { if (noticeText is { IsHandleCreated: true }) noticeText.AccessibilityObject.RaiseAutomationNotification(System.Windows.Forms.Automation.AutomationNotificationKind.Other, System.Windows.Forms.Automation.AutomationNotificationProcessing.ImportantMostRecent, text); }
-        catch (Exception) { }
-    }
 
     // Called from Tick: expire information notices and resolve warnings
     // whose cause has gone away.
@@ -151,26 +145,10 @@ public sealed partial class MainWindow
         if (player.Current == null) return;
         ShowNotice(DeviceNotice, reason + "。点击播放可继续。", NoticeLevel.Warning, "继续播放", TogglePlayback);
     }
-    // MERGE NOTE (track a, rel/1.1.2-a): SystemIntegration gains
-    // `event Action<string> StatusMessage` and `LastStatusMessage`. After merge,
-    // uncomment the two lines below; subscribing also disables the old
-    // window-title fallback that OnTextChanged intercepts.
+    // Device and power pauses from SystemIntegration appear in the notice banner.
     void HookIntegration(SystemIntegration hooked)
     {
-        // hooked.StatusMessage += message => { if (!IsDisposed) BeginInvoke(() => NotifyPausedBySystem(message.Replace("HARMOVUE · ", ""))); };
-        // if (hooked.LastStatusMessage is { } last) NotifyPausedBySystem(last);
-        _ = hooked;
-    }
-    protected override void OnTextChanged(EventArgs e)
-    {
-        const string marker = "HARMOVUE · 设备或电源状态改变";
-        if (Text.StartsWith(marker, StringComparison.Ordinal))
-        {
-            Text = "HARMOVUE";
-            if (IsHandleCreated) BeginInvoke(() => NotifyPausedBySystem());
-            return;
-        }
-        base.OnTextChanged(e);
+        hooked.StatusMessage += message => { if (!IsDisposed) NotifyPausedBySystem(message); };
     }
 
     // Error text for people. Our own exceptions carry Chinese messages; system

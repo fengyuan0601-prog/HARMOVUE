@@ -45,6 +45,7 @@ public sealed class SystemIntegration : IDisposable
         SystemEvents.PowerModeChanged += PowerChanged;
         watcher = DeviceInformation.CreateWatcher(MediaDevice.GetAudioRenderSelector());
         watcher.Removed += Removed;
+        watcher.Updated += Updated;
         watcher.Start();
         RefreshDefaultOutput();
     }
@@ -60,37 +61,105 @@ public sealed class SystemIntegration : IDisposable
         }
         catch { if (!disposed) DefaultOutputName = "系统默认设备（名称不可用）"; }
     }
-    internal static bool IsRemovedOutput(string selection, string defaultId, string removedId)
+    internal static bool IsRemovedOutput(string selection, string defaultId, string removedId) =>
+        IsRemovedOutput(selection, defaultId, "", removedId);
+    // With "auto", the endpoint in use is the current default, or the default
+    // that Windows has just replaced: the default-changed notification often
+    // arrives before the removal of the unplugged endpoint.
+    internal static bool IsRemovedOutput(string selection, string defaultId, string retiredDefaultId, string removedId)
     {
         if (string.IsNullOrEmpty(removedId)) return false;
-        if (selection is "" or "auto") return !string.IsNullOrEmpty(defaultId) && removedId.Equals(defaultId, StringComparison.OrdinalIgnoreCase);
+        if (selection is "" or "auto")
+            return !string.IsNullOrEmpty(defaultId) && removedId.Equals(defaultId, StringComparison.OrdinalIgnoreCase)
+                || !string.IsNullOrEmpty(retiredDefaultId) && removedId.Equals(retiredDefaultId, StringComparison.OrdinalIgnoreCase);
         // mpv uses wasapi/<endpoint>; WinRT prefixes the same endpoint with
         // a device-interface path. Compare the endpoint itself, not names.
         string endpoint = selection.StartsWith("wasapi/", StringComparison.OrdinalIgnoreCase) ? selection[7..] : selection;
         return endpoint.Length > 0 && (removedId.Equals(endpoint, StringComparison.OrdinalIgnoreCase) || removedId.Contains(endpoint, StringComparison.OrdinalIgnoreCase));
     }
-    void Removed(DeviceWatcher sender, DeviceInformationUpdate update)
+    // Raised on the UI thread with a short notice for the status bar after a
+    // device or power change paused playback. The last notice is kept too.
+    public event Action<string>? StatusMessage;
+    public string? LastStatusMessage { get; private set; }
+    volatile string retiredDefaultId = "";
+    long retiredDefaultAt;
+    string RecentRetiredDefault() =>
+        Stopwatch.GetElapsedTime(Interlocked.Read(ref retiredDefaultAt)) < TimeSpan.FromSeconds(10) ? retiredDefaultId : "";
+    void Removed(DeviceWatcher sender, DeviceInformationUpdate update) => OutputGone(update.Id);
+    void Updated(DeviceWatcher sender, DeviceInformationUpdate update)
     {
-        string removed = update.Id, previousDefault = defaultOutputId;
-        PauseForDevice(() => IsRemovedOutput(player.Engine.Get("audio-device"), previousDefault, removed));
+        // Some drivers disable an unplugged endpoint instead of removing it.
+        if (update.Properties.TryGetValue("System.Devices.InterfaceEnabled", out object? enabled) && enabled is false)
+            OutputGone(update.Id);
+    }
+    void OutputGone(string removed)
+    {
+        string previousDefault = defaultOutputId, retired = RecentRetiredDefault();
+        PauseForDevice("输出设备已断开，已暂停播放。", () => IsRemovedOutput(player.OutputDevice, previousDefault, retired, removed));
     }
     void DeviceChanged(object sender, DefaultAudioRenderDeviceChangedEventArgs args)
     {
-        if (args.Role == AudioDeviceRole.Default)
+        if (args.Role != AudioDeviceRole.Default) return;
+        // "Auto" output simply follows the new default (e.g. headphones that
+        // were plugged in); only the disappearance of the endpoint in use pauses.
+        string old = defaultOutputId;
+        if (!string.IsNullOrEmpty(old) && !old.Equals(args.Id, StringComparison.OrdinalIgnoreCase))
         {
-            RefreshDefaultOutput();
-            PauseForDevice(() => player.Engine.Get("audio-device") is "" or "auto");
+            retiredDefaultId = old;
+            Interlocked.Exchange(ref retiredDefaultAt, Stopwatch.GetTimestamp());
         }
+        RefreshDefaultOutput();
     }
     void PowerChanged(object sender, PowerModeChangedEventArgs args)
     {
-        if (args.Mode == PowerModes.Suspend || args.Mode == PowerModes.Resume)
-            PauseForDevice();
+        if (args.Mode == PowerModes.Suspend)
+            PauseForDevice("系统进入睡眠，已暂停播放。");
+        else if (args.Mode == PowerModes.Resume)
+            PauseForDevice("系统已唤醒，已暂停播放。");
     }
-    void PauseForDevice(Func<bool>? condition = null)
+    // Pauses only when something is actually playing and the condition holds;
+    // nothing is announced for a change that did not affect playback.
+    void PauseForDevice(string message, Func<bool>? condition = null)
     {
-        if (!window.IsDisposed)
-            try { window.BeginInvoke(() => { try { if (condition != null && !condition()) return; window.RequestMediaCommand("pause"); window.Text = "HARMOVUE · 设备或电源状态改变，已暂停"; } catch { } }); } catch (InvalidOperationException) { }
+        if (window.IsDisposed) return;
+        try
+        {
+            window.BeginInvoke(() =>
+            {
+                try
+                {
+                    if (disposed || player.Current == null || player.Paused) return;
+                    if (condition != null && !condition()) return;
+                    window.RequestMediaCommand("pause");
+                    Announce(message);
+                }
+                catch { }
+            });
+        }
+        catch (InvalidOperationException) { }
+    }
+    System.Windows.Forms.Timer? noticeTimer;
+    string? titleBeforeNotice;
+    void Announce(string message)
+    {
+        LastStatusMessage = message;
+        if (StatusMessage is { } handler) { handler(message); return; }
+        // No status-bar subscriber yet: show the notice in the title briefly
+        // and restore the real title, never leaving it rewritten.
+        string notice = "HARMOVUE · " + message;
+        if (window.Text != notice) titleBeforeNotice = window.Text;
+        window.Text = notice;
+        noticeTimer ??= new System.Windows.Forms.Timer { Interval = 8000 };
+        noticeTimer.Tick -= RestoreTitle; noticeTimer.Tick += RestoreTitle;
+        noticeTimer.Stop(); noticeTimer.Start();
+    }
+    void RestoreTitle(object? sender, EventArgs e)
+    {
+        noticeTimer?.Stop();
+        if (titleBeforeNotice != null && !window.IsDisposed && window.Text.StartsWith("HARMOVUE · ", StringComparison.Ordinal)
+            && window.Text == "HARMOVUE · " + LastStatusMessage)
+            window.Text = titleBeforeNotice;
+        titleBeforeNotice = null;
     }
     void Pressed(SystemMediaTransportControls sender, SystemMediaTransportControlsButtonPressedEventArgs args)
     {
@@ -237,20 +306,57 @@ public sealed class SystemIntegration : IDisposable
     {
         if (!CoverIsCurrent(request)) return null;
         if (request.ExplicitPath != null) return File.Exists(request.ExplicitPath) ? request.ExplicitPath : null;
-        string cache = Path.Combine(data, "cache", request.Id + ".jpg");
-        foreach (string path in new[] { cache, Path.ChangeExtension(request.Path, ".jpg"), Path.Combine(request.Folder, "cover.jpg"), Path.Combine(request.Folder, "folder.jpg") })
+        string cacheDirectory = Path.Combine(data, "cache");
+        var candidates = new List<string>();
+        // Video frames are cached by record ID (see Enrichment.Thumbnail).
+        if (request.Kind == "video" && Enrichment.SafeCacheId(request.Id)) candidates.Add(Path.Combine(cacheDirectory, request.Id + ".jpg"));
+        candidates.AddRange([Path.ChangeExtension(request.Path, ".jpg"), Path.Combine(request.Folder, "cover.jpg"), Path.Combine(request.Folder, "folder.jpg")]);
+        foreach (string path in candidates)
         {
             if (!CoverIsCurrent(request)) return null;
             if (File.Exists(path)) return path;
         }
         if (request.Kind != "music" || !CoverIsCurrent(request)) return null;
+        // Embedded art is cached per file version, so edited tags are picked
+        // up, and as a small thumbnail rather than the raw tag image.
+        var info = new FileInfo(request.Path);
+        if (!info.Exists) return null;
+        string version = Path.GetFullPath(request.Path).ToUpperInvariant() + "|" + info.Length + "|" + info.LastWriteTimeUtc.Ticks;
+        string key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(version)))[..32];
+        string cache = Path.Combine(cacheDirectory, "smtc-" + key + ".jpg");
+        if (File.Exists(cache)) return cache;
         using var tags = TagLib.File.Create(request.Path);
         if (tags.Tag.Pictures.Length == 0 || !CoverIsCurrent(request)) return null;
         byte[] bytes = tags.Tag.Pictures[0].Data.Data;
-        // A system thumbnail should not write an arbitrarily large tag image.
         if (bytes.Length == 0 || bytes.Length > 16 * 1024 * 1024 || !CoverIsCurrent(request)) return null;
-        if (!CoverIsCurrent(request) || !MediaCache.TryWrite(Path.GetDirectoryName(cache)!, cache, bytes)) return null;
+        byte[]? thumbnail = SystemThumbnail(bytes, 512);
+        if (thumbnail == null || !CoverIsCurrent(request) || !MediaCache.TryWrite(cacheDirectory, cache, thumbnail)) return null;
         return CoverIsCurrent(request) ? cache : null;
+    }
+    internal static byte[]? SystemThumbnail(byte[] bytes, int maximum)
+    {
+        try
+        {
+            using var input = new MemoryStream(bytes, writable: false);
+            using var source = Image.FromStream(input, useEmbeddedColorManagement: false, validateImageData: true);
+            if (source.Width < 1 || source.Height < 1 || (long)source.Width * source.Height > 80_000_000) return null;
+            double scale = Math.Min(1, maximum / (double)Math.Max(source.Width, source.Height));
+            int width = Math.Max(1, (int)Math.Round(source.Width * scale)), height = Math.Max(1, (int)Math.Round(source.Height * scale));
+            using var target = new Bitmap(width, height);
+            using (var graphics = Graphics.FromImage(target))
+            {
+                graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                graphics.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                graphics.DrawImage(source, 0, 0, width, height);
+            }
+            var codec = System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders().First(c => c.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid);
+            using var parameters = new System.Drawing.Imaging.EncoderParameters(1);
+            parameters.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 88L);
+            using var output = new MemoryStream();
+            target.Save(output, codec, parameters);
+            return output.ToArray();
+        }
+        catch (Exception e) when (e is ArgumentException or ExternalException or OutOfMemoryException or InvalidOperationException) { return null; }
     }
     public void Dispose()
     {
@@ -258,6 +364,8 @@ public sealed class SystemIntegration : IDisposable
         disposed = true;
         lock (coverGate) { coverGeneration++; pendingCover = null; }
         watcher.Removed -= Removed;
+        watcher.Updated -= Updated;
+        noticeTimer?.Dispose(); noticeTimer = null;
         watcher.Stop();
         MediaDevice.DefaultAudioRenderDeviceChanged -= DeviceChanged;
         SystemEvents.PowerModeChanged -= PowerChanged;

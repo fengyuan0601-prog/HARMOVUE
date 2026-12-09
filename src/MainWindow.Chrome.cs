@@ -92,7 +92,7 @@ public sealed partial class MainWindow
         addMediaButton.Click += (_, _) => ShowAddMediaMenu(); toolbar.Controls.Add(addMediaButton);
         toolbar.Resize += (_, _) => LayoutHeader();
         status.ForeColor = UiTheme.Muted; status.Font = OwnedFont(8); status.Height = 20; status.Padding = new Padding(44, 0, 20, 0); status.Visible = false;
-        status.TextChanged += (_, _) => { messageUntil = DateTime.Now.AddSeconds(8); status.Visible = !string.IsNullOrEmpty(status.Text); };
+        status.TextChanged += (_, _) => { messageUntil = DateTime.Now.AddSeconds(8); status.Visible = !string.IsNullOrEmpty(status.Text); UiAccessibility.Announce(status, status.Text); };
         main.Controls.Add(content); main.Controls.Add(toolbar); main.Controls.Add(status);
         BuildNoticeBanner();
         BuildNowRail();
@@ -203,19 +203,8 @@ public sealed partial class MainWindow
             transportMore.Visible = true;
             return;
         }
-        transportMore.Visible = lyricsShortcut.Visible = false; volume.Visible = true;
-        bool compact = w < P(1080); int center = w / 2;
-        int cover = P(46), textLeft = P(18) + cover + P(12);
-        footerCover.SetBounds(P(18), P(22), cover, cover);
-        int titleWidth = Math.Max(P(100), center - P(compact ? 210 : 302) - textLeft);
-        now.SetBounds(textLeft, P(23), titleWidth, P(22)); footerSubtitle.SetBounds(textLeft, P(45), titleWidth, P(19));
-        int playSize = P(compact ? 44 : 54);
-        transportPlay.SetBounds(center - playSize / 2, P(9), playSize, playSize); transportPrevious.SetBounds(center - P(80), P(compact ? 14 : 19), P(34), P(34)); transportNext.SetBounds(center + P(46), P(compact ? 14 : 19), P(34), P(34));
-        shuffleButton.Visible = repeatButton.Visible = !compact;
-        shuffleButton.SetBounds(center - P(132), P(19), P(32), P(34)); repeatButton.SetBounds(center + P(100), P(19), P(32), P(34));
-        int timelineWidth = P(compact ? 300 : 560);
-        seek.SetBounds(center - timelineWidth / 2, P(62), timelineWidth, P(22)); clock.SetBounds(center + timelineWidth / 2 + P(8), P(62), P(110), P(22));
-        queueShortcut.SetBounds(w - P(54), P(38), P(34), P(34)); volume.SetBounds(w - P(174), P(44), P(100), P(24)); volumeShortcut.SetBounds(w - P(214), P(38), P(32), P(34));
+        // Video presentation has its own two-row layout (MainWindow.VideoPresentation.cs).
+        LayoutVideoTransport();
     }
     void ShowVolumeMenu()
     {

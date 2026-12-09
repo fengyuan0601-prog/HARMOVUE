@@ -108,10 +108,22 @@ public sealed class Media
     public int LyricsDelayMilliseconds { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public uint Year { get; set; }
+    // A restored backup named a network (UNC) location for this record. It is
+    // kept, but nothing probes or scans it until the user adds or enables a
+    // media folder that contains it, or relocates the file.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NetworkHold { get; set; }
+    // Manual subtitle files on a network share named by a restored backup.
+    // Kept here, not loaded, until the user adds or enables a media folder
+    // that contains them (or relocates that folder).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? HeldSubtitles { get; set; }
+    // Fields written by a newer HARMOVUE survive a save by this version.
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
     [JsonIgnore] public bool InLibrary => Kind != "video" || !VideoFileMissing;
     // Derived values are evaluated when needed, never while persisting a record.
     // In particular, saving playback progress must not probe every media drive.
-    [JsonIgnore] public bool Online => !CueTrackMissing && File.Exists(Path) && (Cue.Length == 0 || File.Exists(Cue));
+    [JsonIgnore] public bool Online => !NetworkHold && !CueTrackMissing && File.Exists(Path) && (Cue.Length == 0 || File.Exists(Cue));
     [JsonIgnore] public string Key => System.IO.Path.GetFullPath(Path).ToUpperInvariant() + "|" + Cue.ToUpperInvariant() + "|" + Track;
     [JsonIgnore] public string Folder => System.IO.Path.GetDirectoryName(Path) ?? "";
     string? sortedTitle, sortedAlbum, titleKey, albumKey;
@@ -139,6 +151,7 @@ public sealed class MediaList
     {
         get; set;
     }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 }
 public sealed class Session
 {
@@ -151,6 +164,7 @@ public sealed class Session
         get; set;
     }
     public List<int> History { get; set; } = []; public double Speed { get; set; } = 1;
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 }
 public sealed class Root
 {
@@ -158,9 +172,39 @@ public sealed class Root
     {
         get; set;
     }
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+}
+// Values that end up in playback-core options or file paths. Persisted data
+// is untrusted input (backups can come from anywhere), so each is whitelisted.
+public static class SafeValues
+{
+    static readonly Regex codepage = new("^[A-Za-z0-9][A-Za-z0-9_.\\-]{0,31}$", RegexOptions.CultureInvariant);
+    static readonly Regex languages = new("^[A-Za-z0-9_\\-]{1,16}( *, *[A-Za-z0-9_\\-]{1,16}){0,31}$", RegexOptions.CultureInvariant);
+
+    // Every record HARMOVUE creates uses Guid.ToString("N"). Accept the hyphenated
+    // form too; both contain only hex digits and '-' and are safe in file names.
+    public static bool IsMediaId(string? value) =>
+        value != null && (Guid.TryParseExact(value, "N", out _) || Guid.TryParseExact(value, "D", out _));
+    // A subtitle charset name: no ',', '=', ':' or quotes that could append mpv options.
+    public static bool IsCodepage(string? value) => value != null && codepage.IsMatch(value);
+    // "auto", "no" or a numeric track id, as stored by the track menus.
+    public static bool IsTrackChoice(string? value) =>
+        value is "auto" or "no" || value is { Length: > 0 and <= 6 } && value.All(char.IsAsciiDigit);
+    public static bool IsLanguageList(string? value) => value != null && (value.Length == 0 || languages.IsMatch(value));
+    // \\server\share, //server/share, \\?\UNC\..., and device namespaces.
+    public static bool IsNetworkPath(string? path)
+    {
+        if (string.IsNullOrEmpty(path) || path.Length < 2) return false;
+        bool slash0 = path[0] is '\\' or '/', slash1 = path[1] is '\\' or '/';
+        if (!slash0 || !slash1) return false;
+        // \\?\C:\long\path is a local long path; \\?\UNC\server and \\.\ are not.
+        if (path.Length >= 7 && path[2] == '?' && path[3] is '\\' or '/' && char.IsAsciiLetter(path[4]) && path[5] == ':') return false;
+        return true;
+    }
 }
 public sealed class AppState
 {
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
     public bool CleanMusicBackground { get; set; }
     public bool MusicSpectrum { get; set; }
     public int MusicRain { get; set; }
@@ -213,6 +257,20 @@ public sealed partial class Store : IDisposable
     }
     public readonly string DirectoryPath; readonly SqliteConnection db; readonly object gate = new(); readonly Dictionary<string, string> persisted = [];
     string? persistedState;
+    bool disposed;
+    // Playback checkpoints write the full settings/queue JSON at most this
+    // often; the 10 s position goes to a small side file instead (A5).
+    static readonly TimeSpan StateCheckpointInterval = TimeSpan.FromSeconds(60);
+    long lastStateWrite;
+    // A background operation changed State references but left serializing
+    // State to the UI thread (A4). The next UI-side save writes it.
+    volatile bool stateDirty;
+    (string? MusicId, int MusicIndex, double Music, string? VideoId, int VideoIndex, double Video)? lastPositions;
+    internal const string PositionFileName = "playback-position.json";
+    // Rows that could not be read at startup were moved out of the database
+    // into this file instead of blocking startup (D5).
+    public int QuarantinedRecords { get; private set; }
+    public string? QuarantineFile { get; private set; }
     int revision, searchRevision;
     public int Revision => Volatile.Read(ref revision);
     internal int SearchRevision => Volatile.Read(ref searchRevision);
@@ -287,6 +345,8 @@ public sealed partial class Store : IDisposable
         c.ExecuteNonQuery();
         tx.Commit();
     }
+    sealed record QuarantinedRow(string Table, string Id, string Identity, string Body, string Error);
+
     void Load()
     {
         Scanner.ForgetCueScans(this);
@@ -295,16 +355,32 @@ public sealed partial class Store : IDisposable
         persisted.Clear();
         persistedBrowseFields.Clear();
         persistedState = null;
+        stateDirty = false;
+        var quarantine = new List<QuarantinedRow>();
         using (var c = db.CreateCommand())
         {
-            c.CommandText = "SELECT body FROM media";
+            c.CommandText = "SELECT id,identity,body FROM media";
             using var r = c.ExecuteReader();
             while (r.Read())
             {
-                string json = r.GetString(0);
-                var m = JsonSerializer.Deserialize<Media>(json) ?? throw new InvalidDataException("媒体库记录为空，请恢复有效备份。");
+                string rowId = r.IsDBNull(0) ? "" : r.GetString(0), identity = r.IsDBNull(1) ? "" : r.GetString(1), json = r.IsDBNull(2) ? "" : r.GetString(2);
+                Media m;
+                try
+                {
+                    m = JsonSerializer.Deserialize<Media>(json) ?? throw new InvalidDataException("媒体记录为空。");
+                    if (!SafeValues.IsMediaId(m.Id) || m.Id != rowId) throw new InvalidDataException("媒体记录编号无效。");
+                    // Key resolves the path; an unusable path cannot be indexed.
+                    if (string.IsNullOrEmpty(m.Path) || m.Key.Length == 0) throw new InvalidDataException("媒体记录路径无效。");
+                }
+                catch (Exception error) when (error is JsonException or InvalidDataException or NotSupportedException or ArgumentException or PathTooLongException)
+                {
+                    quarantine.Add(new("media", rowId, identity, json, error.Message));
+                    continue;
+                }
+                bool normalized = NormalizeLoaded(m);
                 items.Add(m);
-                persisted[m.Id] = json;
+                // A normalized record is rewritten by the next save.
+                persisted[m.Id] = normalized ? "" : json;
                 persistedBrowseFields[m.Id] = BrowseFields.From(m);
             }
         }
@@ -313,14 +389,120 @@ public sealed partial class Store : IDisposable
             c.CommandText = "SELECT body FROM state WHERE id=1";
             if (c.ExecuteScalar() is string s)
             {
-                State = JsonSerializer.Deserialize<AppState>(s) ?? throw new InvalidDataException("媒体库设置为空，请恢复有效备份。");
-                persistedState = s;
+                try
+                {
+                    State = JsonSerializer.Deserialize<AppState>(s) ?? throw new InvalidDataException("媒体库设置为空。");
+                    if (State.Roots == null || State.Lists == null || State.Music == null || State.Video == null || State.Shortcuts == null
+                        || State.Music.Queue == null || State.Video.Queue == null || State.Music.History == null || State.Video.History == null)
+                        throw new InvalidDataException("媒体库设置不完整。");
+                    persistedState = s;
+                }
+                catch (Exception error) when (error is JsonException or InvalidDataException or NotSupportedException)
+                {
+                    quarantine.Add(new("state", "1", "", s, error.Message));
+                    State = new();
+                }
             }
         }
+        if (quarantine.Count > 0) Quarantine(quarantine);
+        if (RepairReferences()) stateDirty = true;
+        ApplySavedPositions();
         RebuildIndexes();
         Interlocked.Increment(ref revision);
         Interlocked.Increment(ref searchRevision);
     }
+
+    // Values that reach playback options are made safe in memory, whatever
+    // wrote the database (an older build that restored a crafted backup).
+    static bool NormalizeLoaded(Media m)
+    {
+        bool changed = false;
+        if (!SafeValues.IsCodepage(m.SubCodepage)) { m.SubCodepage = "auto"; changed = true; }
+        if (!SafeValues.IsTrackChoice(m.Audio)) { m.Audio = "auto"; changed = true; }
+        if (!SafeValues.IsTrackChoice(m.Subtitle)) { m.Subtitle = "auto"; changed = true; }
+        m.ExternalSubtitles ??= [];
+        m.Bookmarks ??= [];
+        // A CUE parsed by an older build could point its FILE at a share.
+        if (!m.NetworkHold && m.Cue.Length != 0 && m.CueDeclaredPath.Length == 0 && SafeValues.IsNetworkPath(m.Path) && !SafeValues.IsNetworkPath(m.Cue))
+        { m.NetworkHold = true; changed = true; }
+        return changed;
+    }
+
+    // Unreadable rows leave the database (so they cannot collide with a new
+    // scan) only after their exact text was saved next to the library.
+    void Quarantine(List<QuarantinedRow> rows)
+    {
+        string folder = System.IO.Path.Combine(DirectoryPath, "quarantine");
+        string file = System.IO.Path.Combine(folder, $"library-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.json");
+        try
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(file, JsonSerializer.Serialize(rows, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Could not keep a copy: leave the rows untouched in the database.
+            Diagnostics.Log(DirectoryPath, error);
+            QuarantinedRecords = rows.Count;
+            return;
+        }
+        using (var tx = db.BeginTransaction())
+        {
+            using var remove = db.CreateCommand();
+            remove.Transaction = tx;
+            remove.CommandText = "DELETE FROM media WHERE id=$id";
+            var id = remove.Parameters.Add("$id", SqliteType.Text);
+            foreach (var row in rows.Where(row => row.Table == "media")) { id.Value = row.Id; remove.ExecuteNonQuery(); }
+            tx.Commit();
+        }
+        QuarantinedRecords = rows.Count;
+        QuarantineFile = file;
+        Diagnostics.Log(DirectoryPath, new InvalidDataException($"{rows.Count} unreadable library row(s) were moved to {file}."));
+    }
+
+    // Lists and queues may only name records that exist. Missing ids can
+    // remain after a quarantine or an interrupted background merge.
+    bool RepairReferences()
+    {
+        var known = items.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        bool changed = false;
+        foreach (var list in State.Lists.Where(list => list != null))
+        {
+            list.Items ??= [];
+            changed |= list.Items.RemoveAll(id => id == null || !known.Contains(id)) > 0;
+        }
+        changed |= State.Lists.RemoveAll(list => list == null) > 0;
+        foreach (var session in new[] { State.Music, State.Video })
+        {
+            if (session.Queue.All(id => id != null && known.Contains(id))
+                && session.History.All(index => index >= 0 && index < session.Queue.Count)
+                && (session.Queue.Count == 0 ? session.Index == 0 : session.Index >= 0 && session.Index < session.Queue.Count)) continue;
+            string? current = session.Index >= 0 && session.Index < session.Queue.Count ? session.Queue[session.Index] : null;
+            int before = session.Queue.Take(Math.Clamp(session.Index, 0, session.Queue.Count)).Count(id => id != null && known.Contains(id));
+            session.Queue.RemoveAll(id => id == null || !known.Contains(id));
+            if (current == null || !known.Contains(current)) session.Position = 0;
+            session.Index = session.Queue.Count == 0 ? 0 : Math.Min(before, session.Queue.Count - 1);
+            session.History.Clear();
+            changed = true;
+        }
+        return changed;
+    }
+
+    // Use with the startup failure screen: how to get back to a working library.
+    public static string RecoveryHint(string dataDirectory)
+    {
+        string? snapshot = null;
+        try
+        {
+            snapshot = Directory.EnumerateFiles(dataDirectory, "before-restore-*.db").Select(path => new FileInfo(path))
+                .OrderByDescending(file => file.LastWriteTimeUtc).Select(file => file.Name).FirstOrDefault();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
+        return "资料库位于“" + dataDirectory + "”。可退出后把其中的 library.db（及同名 -wal、-shm 文件）移到别处保存，"
+            + "再启动 HARMOVUE 新建资料库，然后在“设置 → 数据 → 备份与恢复 → 恢复备份”中选择之前导出的 .db 备份"
+            + (snapshot == null ? "" : "，或数据位置中的 " + snapshot) + "。原文件不会被修改。";
+    }
+
     public void Save()
     {
         using var measure = UiPerformance.Measure("store_save", count: items.Count);
@@ -333,7 +515,7 @@ public sealed partial class Store : IDisposable
     public void SavePlayback(Media? current) => SavePlaybackBatch(current == null ? [] : [current]);
     // A known single-record edit need not serialize the entire library. State
     // (lists/settings/sessions) is committed in the same transaction as before.
-    public void SaveMetadata(Media media) => SavePlaybackBatch([media]);
+    public void SaveMetadata(Media media) => SaveWithState([media]);
     public void SetWatchState(Media media, string state)
     {
         if (media.Kind != "video" || state is not ("未看" or "未看完" or "已看")) throw new ArgumentException("无效的观看状态");
@@ -356,7 +538,20 @@ public sealed partial class Store : IDisposable
         if (State.Video.Queue.ElementAtOrDefault(State.Video.Index) == media.Id) State.Video.Position = 0;
         SaveMetadata(media);
     }
-    public void SaveState() => SavePlaybackBatch([]);
+    public void SaveState() => SaveWithState([]);
+    void SaveWithState(IEnumerable<Media> records)
+    {
+        var changed = records.Distinct().ToArray();
+        lock (gate)
+        {
+            EnsureIndexes();
+            SaveCore(changed.Where(ContainsRecord));
+        }
+    }
+    // The periodic playback checkpoint (every 10 s from the UI timer). It
+    // writes the touched media rows and the session positions; the complete
+    // settings/queue/playlist JSON only when a background change asked for it
+    // or once a minute, so a 20 000-item queue is not rewritten every 10 s.
     internal void SavePlaybackBatch(IEnumerable<Media> records)
     {
         var changed = records.Distinct().ToArray();
@@ -364,9 +559,68 @@ public sealed partial class Store : IDisposable
         lock (gate)
         {
             EnsureIndexes();
-            SaveCore(changed.Where(ContainsRecord));
+            bool withState = stateDirty || Environment.TickCount64 - Volatile.Read(ref lastStateWrite) >= StateCheckpointInterval.TotalMilliseconds;
+            SaveCore(changed.Where(ContainsRecord), includeState: withState);
+            if (!withState) SavePositions();
         }
     }
+
+    sealed record SavedPosition(string Id, int Index, double Position);
+    sealed record SavedPositions(SavedPosition? Music, SavedPosition? Video);
+
+    static SavedPosition? PositionOf(Session session) =>
+        session.Index >= 0 && session.Index < session.Queue.Count ? new(session.Queue[session.Index], session.Index, session.Position) : null;
+
+    // Small, atomic side file. Called on the thread that owns State (UI).
+    void SavePositions()
+    {
+        var music = PositionOf(State.Music); var video = PositionOf(State.Video);
+        var current = (music?.Id, music?.Index ?? -1, music?.Position ?? 0, video?.Id, video?.Index ?? -1, video?.Position ?? 0);
+        if (lastPositions == current) return;
+        string file = System.IO.Path.Combine(DirectoryPath, PositionFileName), temporary = file + ".tmp";
+        try
+        {
+            File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(new SavedPositions(music, video)));
+            File.Move(temporary, file, overwrite: true);
+            lastPositions = current;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Best effort: the full state still carries a recent position.
+            lastPositions = null;
+            // Never leave an older position that would override a newer state row.
+            foreach (string stale in new[] { temporary, file })
+                try { File.Delete(stale); } catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    // The side file is written at least as recently as the state row, so a
+    // position for the same queue occurrence is the newest one.
+    void ApplySavedPositions()
+    {
+        lastPositions = null;
+        string file = System.IO.Path.Combine(DirectoryPath, PositionFileName);
+        try
+        {
+            if (!File.Exists(file)) return;
+            var saved = JsonSerializer.Deserialize<SavedPositions>(File.ReadAllBytes(file));
+            Apply(State.Music, saved?.Music); Apply(State.Video, saved?.Video);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NotSupportedException) { }
+        static void Apply(Session session, SavedPosition? saved)
+        {
+            if (saved == null || !double.IsFinite(saved.Position) || saved.Position < 0) return;
+            if (PositionOf(session) is { } current && current.Index == saved.Index && current.Id == saved.Id) session.Position = saved.Position;
+        }
+    }
+
+    void DeleteSavedPositions()
+    {
+        lastPositions = null;
+        try { File.Delete(System.IO.Path.Combine(DirectoryPath, PositionFileName)); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
     void SaveCore(IEnumerable<Media> records, bool includeState = true, IReadOnlyCollection<string>? removedIds = null)
     {
         bool removing = removedIds is { Count: > 0 };
@@ -380,7 +634,11 @@ public sealed partial class Store : IDisposable
         }
         string? state = includeState ? JsonSerializer.Serialize(State) : null;
         bool stateChanged = includeState && state != persistedState;
-        if (changed.Count == 0 && !stateChanged && !removing) return;
+        if (changed.Count == 0 && !stateChanged && !removing)
+        {
+            if (includeState) { Volatile.Write(ref lastStateWrite, Environment.TickCount64); stateDirty = false; SavePositions(); }
+            return;
+        }
         using var tx = db.BeginTransaction();
         if (removing)
         {
@@ -422,6 +680,7 @@ public sealed partial class Store : IDisposable
             persistedBrowseFields[entry.Key] = entry.Value.View;
         }
         if (stateChanged) persistedState = state;
+        if (includeState) { Volatile.Write(ref lastStateWrite, Environment.TickCount64); stateDirty = false; SavePositions(); }
         foreach (string id in changed.Keys)
             if (byId.TryGetValue(id, out int row)) UpdateIndex(row);
         if (browseChanged) Interlocked.Increment(ref revision);
@@ -445,7 +704,7 @@ public sealed partial class Store : IDisposable
         lock (gate)
         {
             var batch = entries.ToArray();
-            if (batch.Length == 0) { SaveCore([]); return; }
+            if (batch.Length == 0) return;
             int originalCount = items.Count;
             double musicPosition = State.Music.Position, videoPosition = State.Video.Position;
             var snapshots = new Dictionary<int, Media>();
@@ -504,7 +763,7 @@ public sealed partial class Store : IDisposable
                         old.Position = 0; old.WatchedSeconds = 0;
                         if (!old.WatchManual) old.Watch = "未看";
                         var session = old.Kind == "video" ? State.Video : State.Music;
-                        if (session.Queue.ElementAtOrDefault(session.Index) == old.Id) session.Position = 0;
+                        if (session.Queue.ElementAtOrDefault(session.Index) == old.Id) { session.Position = 0; stateDirty = true; }
                     }
                     UpdateIndex(index);
                 }
@@ -522,9 +781,10 @@ public sealed partial class Store : IDisposable
                 }
             }
             // Preserve the existing row write order and transaction semantics.
-            // An empty final scan batch still commits pending session/settings
-            // state, without serializing every unrelated media record.
-            SaveCore(affected.Order().Select(index => items[index]));
+            // Upsert runs on the scan thread: it never serializes State, which
+            // the UI thread mutates without this lock (A4). State is saved by
+            // the UI-side SaveState/Save/checkpoint paths.
+            SaveCore(affected.Order().Select(index => items[index]), includeState: false);
             }
             catch
             {
@@ -566,6 +826,11 @@ public sealed partial class Store : IDisposable
             using var dest = Connect(file);
             dest.Open();
             db.BackupDatabase(dest);
+            // The live library uses WAL; a copied header would keep that flag,
+            // and a WAL database cannot be opened from a read-only folder.
+            using var journal = dest.CreateCommand();
+            journal.CommandText = "PRAGMA journal_mode=DELETE";
+            journal.ExecuteScalar();
         }
     }
     public void Relink(string from, string to)
@@ -583,7 +848,14 @@ public sealed partial class Store : IDisposable
                 change.After.Cue = MovePath(change.Before.Cue);
                 change.After.CueDeclaredPath = MovePath(change.Before.CueDeclaredPath);
                 change.After.CoverPath = MovePath(change.Before.CoverPath);
-                change.After.ExternalSubtitles = change.Before.ExternalSubtitles.Select(MovePath).ToList();
+                // Held network subtitles inside the relocated folder are trusted again.
+                var held = change.Before.HeldSubtitles ?? [];
+                change.After.ExternalSubtitles = change.Before.ExternalSubtitles.Select(MovePath)
+                    .Concat(held.Where(path => MovePath(path) != path).Select(MovePath)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var stillHeld = held.Where(path => MovePath(path) == path).ToList();
+                change.After.HeldSubtitles = stillHeld.Count == 0 ? null : stillHeld;
+                // The user chose the new location of this folder explicitly.
+                if (change.After.Path != change.Before.Path) change.After.NetworkHold = false;
             }
             if (changes.Select(c => c.After.Key).Distinct(StringComparer.Ordinal).Count() != changes.Length)
                 throw new IOException("目录迁移会产生重复的媒体记录，未更改资料库。");
@@ -595,6 +867,7 @@ public sealed partial class Store : IDisposable
                     change.Media.Path = change.After.Path; change.Media.Cue = change.After.Cue;
                     change.Media.CueDeclaredPath = change.After.CueDeclaredPath;
                     change.Media.CoverPath = change.After.CoverPath; change.Media.ExternalSubtitles = change.After.ExternalSubtitles;
+                    change.Media.NetworkHold = change.After.NetworkHold; change.Media.HeldSubtitles = change.After.HeldSubtitles;
                 }
                 foreach (var root in roots) root.Root.Path = destinationRoot;
                 SaveCore(items);
@@ -606,6 +879,7 @@ public sealed partial class Store : IDisposable
                     change.Media.Path = change.Before.Path; change.Media.Cue = change.Before.Cue;
                     change.Media.CueDeclaredPath = change.Before.CueDeclaredPath;
                     change.Media.CoverPath = change.Before.CoverPath; change.Media.ExternalSubtitles = change.Before.ExternalSubtitles;
+                    change.Media.NetworkHold = change.Before.NetworkHold; change.Media.HeldSubtitles = change.Before.HeldSubtitles;
                 }
                 foreach (var root in roots) root.Root.Path = root.Original;
                 RebuildIndexes();
@@ -613,14 +887,24 @@ public sealed partial class Store : IDisposable
             }
         }
     }
+    // Shutdown must always release the database and let the process exit,
+    // even when the final save fails (disk full, Data drive removed).
     public void Dispose()
     {
         lock (gate)
         {
-            SaveCore(items);
-            db.Dispose();
+            if (disposed) return;
+            disposed = true;
+            try { SaveCore(items); }
+            catch (Exception error)
+            {
+                SaveFailedOnClose = true;
+                try { Diagnostics.Log(DirectoryPath, error); } catch (Exception logError) when (logError is IOException or UnauthorizedAccessException) { }
+            }
+            finally { db.Dispose(); }
         }
     }
+    public bool SaveFailedOnClose { get; private set; }
 }
 public static class Scanner
 {
@@ -632,6 +916,43 @@ public static class Scanner
     internal static bool IsScannable(string path) =>
         !System.IO.Path.GetFileName(path).StartsWith("._", StringComparison.Ordinal)
         && (IsMediaPath(path) || System.IO.Path.GetExtension(path).Equals(".cue", StringComparison.OrdinalIgnoreCase));
+
+    public enum OpenKind { None, Media, Cue, Playlist }
+    public static readonly IReadOnlySet<string> PlaylistExtensions = new HashSet<string>([".m3u", ".m3u8"], StringComparer.OrdinalIgnoreCase);
+    // What an explicit open (dialog, drag-drop, "open with", second instance)
+    // may do with a file path. Playlists are imported through PlaylistFiles and
+    // must never be handed to mpv directly (mpv would follow URLs in them).
+    public static OpenKind Classify(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.IndexOf('\0') >= 0) return OpenKind.None;
+        string name;
+        try { name = System.IO.Path.GetFileName(path); }
+        catch (ArgumentException) { return OpenKind.None; }
+        if (name.Length == 0 || name.StartsWith("._", StringComparison.Ordinal)) return OpenKind.None;
+        string extension = System.IO.Path.GetExtension(name);
+        if (Extensions.Contains(extension)) return OpenKind.Media;
+        if (extension.Equals(".cue", StringComparison.OrdinalIgnoreCase)) return OpenKind.Cue;
+        if (PlaylistExtensions.Contains(extension)) return OpenKind.Playlist;
+        return OpenKind.None;
+    }
+    public static bool IsOpenablePath(string? path) => Classify(path) != OpenKind.None;
+    public static bool IsPlaylistPath(string? path) => Classify(path) == OpenKind.Playlist;
+
+    // A CUE FILE line may only name a file inside the CUE's own folder tree.
+    // Absolute, drive-relative, UNC and ".." escapes are refused: a downloaded
+    // sheet must not make a scan reach another disk or a network host.
+    public static string? ResolveCueFile(string cuePath, string declared)
+    {
+        if (string.IsNullOrWhiteSpace(declared) || declared.IndexOf('\0') >= 0 || declared.Contains(':')
+            || System.IO.Path.IsPathRooted(declared) || SafeValues.IsNetworkPath(declared)) return null;
+        try
+        {
+            string folder = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(cuePath))!);
+            string full = System.IO.Path.GetFullPath(System.IO.Path.Combine(folder, declared));
+            return full.StartsWith(folder + System.IO.Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ? full : null;
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
+    }
     public static Media Read(string path)
     {
         var m = new Media { Path = System.IO.Path.GetFullPath(path), Title = System.IO.Path.GetFileNameWithoutExtension(path), Size = new FileInfo(path).Length, ModifiedUtc = File.GetLastWriteTimeUtc(path) };
@@ -677,7 +998,8 @@ public static class Scanner
             var match = Regex.Match(line, "^FILE\\s+(?:\"([^\"]+)\"|(\\S+))", RegexOptions.IgnoreCase);
             if (match.Success)
             {
-                audio = System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path)!, match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value));
+                audio = ResolveCueFile(path, match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value)
+                    ?? throw new InvalidDataException("CUE 的 FILE 指向 CUE 所在文件夹以外的位置，未读取。");
                 continue;
             }
             match = Regex.Match(line, @"^TRACK\s+(\d+)\s+AUDIO", RegexOptions.IgnoreCase);
@@ -756,9 +1078,13 @@ public static class Scanner
     internal static void InvalidateCueScans(Store store, IEnumerable<string> paths)
     {
         if (!cueStamps.TryGetValue(store, out var cached)) return;
-        foreach (string path in paths)
+        var changed = paths as IReadOnlySet<string> ?? paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (string path in changed)
             if (string.Equals(System.IO.Path.GetExtension(path), ".cue", StringComparison.OrdinalIgnoreCase))
                 cached.TryRemove(path, out _);
+        // A created, removed or renamed folder invalidates every sheet below it.
+        foreach (string sheet in cached.Keys)
+            if (Store.IsUnderAny(sheet, changed)) cached.TryRemove(sheet, out _);
     }
 
     static bool SameCueFiles(CueScanStamp previous, FileStamp sheet) =>
@@ -769,10 +1095,16 @@ public static class Scanner
 
     internal static async Task Scan(Store store, string root, IProgress<string> progress, CancellationToken cancel, IProgress<List<VideoRelink>>? relinks)
     {
+        // Runs on the caller's (UI) thread before any background work: persist
+        // State now (a newly added media folder) because scan batches never
+        // serialize State themselves.
+        store.SaveState();
         await Task.Run(() =>
         {
-            var known = store.Media.Where(m => m.Cue.Length == 0).GroupBy(m => m.Path, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+            // The user added or enabled this folder: restored records inside it
+            // may be probed again.
+            store.ReleaseNetworkHold(root);
+            var known = store.PlainRecordsUnder(root);
             var batch = new List<Media>();
             var cueCache = cueStamps.GetValue(store, _ => new(StringComparer.OrdinalIgnoreCase));
             // Hidden and system entries (the recycle bin, System Volume
@@ -786,7 +1118,7 @@ public static class Scanner
             }
             var moved = store.ReconcileScannedVideoMoves(root, known.Values, paths, cancel);
             if (moved.Count > 0) relinks?.Report(moved);
-            known = known.Values.ToDictionary(item => item.Path, StringComparer.OrdinalIgnoreCase);
+            if (moved.Count > 0) known = store.PlainRecordsUnder(root);
             bool commitFailed = false;
             void Flush() { if (batch.Count == 0) return; try { store.Upsert(batch); batch.Clear(); } catch { commitFailed = true; throw; } }
             try
