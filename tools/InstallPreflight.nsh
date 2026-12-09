@@ -10,6 +10,57 @@ Var InstallBlockedError
 Var InstallCheckOnly
 !include "InstallTargetSafety.nsh"
 
+!ifndef LOCALMEDIA_TEST_INSTALLER
+!include "WordFunc.nsh"
+; "1.2.0-rc.1+abc" -> "1.2.0" so ${VersionCompare} sees numbers only.
+Function LocalMediaVersionCore
+ Exch $0
+ Push $1
+ Push $2
+ StrCpy $1 0
+ lm_core_loop:
+ StrCpy $2 $0 1 $1
+ StrCmp $2 "" lm_core_done
+ StrCmp $2 "-" lm_core_cut
+ StrCmp $2 "+" lm_core_cut
+ IntOp $1 $1 + 1
+ Goto lm_core_loop
+ lm_core_cut:
+ StrCpy $0 $0 $1
+ lm_core_done:
+ Pop $2
+ Pop $1
+ Exch $0
+FunctionEnd
+
+; A newer registered version may have saved data an older build cannot keep.
+; Interactive: warn, default No. Silent: refuse (1638) unless /ALLOWDOWNGRADE.
+; /PRECHECKONLY never prompts. Nothing has been written at this point.
+Function LocalMediaCheckDowngrade
+ StrCmp $InstallCheckOnly 1 lm_downgrade_done
+ ReadRegStr $0 HKCU "${LM_UNINSTALL_KEY}" "DisplayVersion"
+ StrCmp $0 "" lm_downgrade_done
+ Push $0
+ Call LocalMediaVersionCore
+ Pop $1
+ Push "${APP_VERSION}"
+ Call LocalMediaVersionCore
+ Pop $2
+ ${VersionCompare} $1 $2 $3
+ StrCmp $3 1 0 lm_downgrade_done
+ ${GetParameters} $1
+ ClearErrors
+ ${GetOptions} $1 "/ALLOWDOWNGRADE" $2
+ IfErrors 0 lm_downgrade_done
+ IfSilent lm_downgrade_refuse
+ MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "已安装较新的 HARMOVUE $0，当前安装程序是 ${APP_VERSION}。$\r$\n$\r$\n旧版本可能无法打开新版本保存的资料库，或在保存时丢失新版本才有的设置。建议先在新版本的设置中导出备份。$\r$\n$\r$\n仍要安装旧版本吗？" IDYES lm_downgrade_done
+ lm_downgrade_refuse:
+ SetErrorLevel 1638
+ Quit
+ lm_downgrade_done:
+FunctionEnd
+!endif
+
 Function .onInit
 !ifndef LOCALMEDIA_TEST_INSTALLER
  ReadRegStr $0 HKCU "Software\LocalMedia" "InstallDir"
@@ -31,6 +82,9 @@ Function .onInit
  IfErrors +2
  StrCpy $InstallCheckOnly 1
  Call LocalMediaValidateRequestedTarget
+!ifndef LOCALMEDIA_TEST_INSTALLER
+ Call LocalMediaCheckDowngrade
+!endif
  System::Call 'kernel32::CreateMutexW(p 0, i 1, w "Local\HARMOVUE.Setup") p.r0 ?e'
  Pop $1
  StrCpy $InstallGuardMutex $0
