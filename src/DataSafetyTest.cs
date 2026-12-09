@@ -32,6 +32,7 @@ internal static class DataSafetyTest
         StartupQuarantine(root, check);
         SongDuplicateMerge(root, check);
         ArtworkMissesAndHeaders(root, check);
+        ClearRecords(root, check);
     }
 
     static void DataLocationRules(Action<bool, string> check)
@@ -512,5 +513,50 @@ internal static class DataSafetyTest
             real &= ImageHeader.TryReadSize(stream.ToArray()) == (321, 123);
         }
         check(headerOnly && real && ImageHeader.TryReadSize([1, 2, 3]) == null, "D6: image dimensions are read from the header before a full decode");
+    }
+
+    static void ClearRecords(string root, Action<bool, string> check)
+    {
+        string folder = Path.Combine(root, "clear-records"), media = Path.Combine(folder, "media");
+        Directory.CreateDirectory(media);
+        string song = Path.Combine(media, "song.flac"), film = Path.Combine(media, "film.mp4");
+        File.WriteAllText(song, "synthetic song"); File.WriteAllText(film, "synthetic film");
+        using var store = new Store(Path.Combine(folder, "store"));
+        var music = new Media { Path = song, Favorite = true, Position = 30, LastPlayed = DateTime.UtcNow, LyricsDelayMilliseconds = 120 };
+        var video = new Media { Path = film, Kind = "video", Position = 50, Watch = "未看完", LastPlayed = DateTime.UtcNow };
+        store.Upsert([music, video]);
+        store.State.Roots.Add(new Root { Path = media });
+        store.State.Lists.Add(new MediaList { Name = "歌单", Items = [music.Id] });
+        store.State.Music.Queue = [music.Id, music.Id]; store.State.Music.Index = 1; store.State.Music.Position = 30; store.State.Music.History = [0];
+        store.State.Video.Queue = [video.Id]; store.State.Video.Position = 50;
+        store.State.Theme = "light"; store.State.Volume = 21; store.State.OnlineArtwork = store.State.OnlineArtworkConsent = true;
+        store.State.Shortcuts["全屏"] = "F";
+        store.SaveState();
+        store.SavePlaybackBatch([music]); // leaves playback-position.json behind
+        string sideFile = Path.Combine(store.DirectoryPath, Store.PositionFileName);
+
+        store.ClearSessions();
+        check(store.State.Music.Queue.Count == 0 && store.State.Video.Queue.Count == 0 && store.State.Music.Position == 0 && store.State.Video.Position == 0
+            && store.State.Music.History.Count == 0 && music.LastPlayed == null && video.LastPlayed == null && !File.Exists(sideFile),
+            "Clear sessions empties both queues, current positions, play history and the position file");
+        check(store.Media.Count == 2 && store.State.Lists.Single().Items.Single() == music.Id && music.Favorite && music.Position == 30 && video.Position == 50
+            && video.Watch == "未看完" && store.State.Roots.Count == 1, "Clear sessions keeps the library, playlists, favorites and per-file progress");
+        store.State.Music.Queue = [music.Id]; store.SaveState();
+        store.SavePlaybackBatch([music]);
+
+        string backup = store.ResetLibrary();
+        check(File.Exists(backup) && Path.GetDirectoryName(backup) == store.DirectoryPath && Path.GetFileName(backup).StartsWith("before-reset-", StringComparison.Ordinal),
+            "Reset writes a timestamped backup into the data folder first");
+        check(store.Media.Count == 0 && store.State.Lists.Count == 0 && store.State.Roots.Count == 0 && store.State.Music.Queue.Count == 0
+            && store.State.Video.Queue.Count == 0 && !File.Exists(sideFile) && File.Exists(song) && File.Exists(film),
+            "Reset leaves zero records, playlists, folders and queues, and never touches media files");
+        check(store.State.Theme == "light" && store.State.Volume == 21 && store.State.OnlineArtworkConsent && store.State.Shortcuts["全屏"] == "F",
+            "Reset keeps UI preferences and the online artwork setting");
+        using (var reopened = new Store(store.DirectoryPath))
+            check(reopened.Media.Count == 0 && reopened.State.Lists.Count == 0 && reopened.State.Roots.Count == 0, "Reset is persisted");
+        store.Restore(backup);
+        check(store.Media.Count == 2 && store.State.Lists.Single().Items.Single() == music.Id && store.State.Roots.Single().Path == media
+            && store.FindById(music.Id) is { Favorite: true, Position: 30, LyricsDelayMilliseconds: 120 } && store.State.Music.Queue.Single() == music.Id,
+            "The reset backup restores the original library, playlists, folders and queue");
     }
 }
