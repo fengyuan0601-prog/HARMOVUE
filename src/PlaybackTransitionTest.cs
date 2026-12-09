@@ -29,6 +29,12 @@ static class PlaybackTransitionTest
             return false;
         }
         Check(player.Paused && player.Current == null, "new playback service stays silent with no active item");
+        string scanned = Path.Combine(fixture, "scan-real"); Directory.CreateDirectory(scanned);
+        File.Copy(sample, Path.Combine(scanned, "real.mp4"), true);
+        File.WriteAllText(Path.Combine(scanned, "fake.mp4"), "generated invalid media");
+        Scanner.Scan(store, scanned, new Progress<string>(), default).GetAwaiter().GetResult();
+        Check(store.Media.Count(m => m.Path.StartsWith(scanned, StringComparison.OrdinalIgnoreCase)) == 1
+            && store.Media.Any(m => m.Path == Path.Combine(scanned, "real.mp4") && m.Duration > 1), "scan adds a real file with probed duration and skips an unopenable one");
         int cleared = 0; player.Changed += () => { if (player.Current == null) cleared++; };
         store.State.Volume = 12; store.State.SubtitleLanguages = "eng"; store.State.AudioLanguages = "eng"; store.State.SubtitleSize = 44; store.State.SubtitlePosition = 85;
         string settingsBackup = Path.Combine(data, "settings-backup.db"); store.Backup(settingsBackup);

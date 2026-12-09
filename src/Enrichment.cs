@@ -46,12 +46,14 @@ public static class Enrichment
         }
         finally { gate.Release(); }
     }
-    public static async Task Probe(Media m, CancellationToken cancel)
+    // Returns false when the core could not open the file. END_FILE before
+    // FILE_LOADED ends the wait at once instead of idling for the timeout.
+    public static async Task<bool> Probe(Media m, CancellationToken cancel)
     {
         await probeGate.WaitAsync(cancel);
         try
         {
-            await Task.Run(() => { using var mpv = new Mpv(0, true); mpv.Set("pause", "yes"); bool ready = false; mpv.EventReceived += (id, e) => { if (id == 8) ready = true; }; mpv.Command("loadfile", m.Path); var until = DateTime.UtcNow.AddSeconds(8); while (!ready && DateTime.UtcNow < until && !cancel.IsCancellationRequested) { mpv.Poll(); Thread.Sleep(15); } if (!ready) return; double duration = mpv.Number("duration"); if (m.Cue.Length == 0 && duration > 0) m.Duration = duration; m.Width = (int)mpv.Number("video-params/w"); m.Height = (int)mpv.Number("video-params/h"); m.Rate = (int)mpv.Number("audio-params/samplerate"); m.Channels = (int)mpv.Number("audio-params/channel-count"); m.Codec = "视频：" + mpv.Get("video-codec") + " / 音频：" + mpv.Get("audio-codec-name"); using var tracks = System.Text.Json.JsonDocument.Parse(mpv.Get("track-list")); bool video = tracks.RootElement.EnumerateArray().Any(t => t.GetProperty("type").GetString() == "video" && (!t.TryGetProperty("albumart", out var art) || !art.GetBoolean())); m.Kind = video ? "video" : "music"; }, cancel);
+            return await Task.Run(() => { using var mpv = new Mpv(0, true); mpv.Set("pause", "yes"); bool ready = false, ended = false; mpv.EventReceived += (id, e) => { if (id == 8) ready = true; else if (id == 7) ended = true; }; mpv.Command("loadfile", m.Path); var until = DateTime.UtcNow.AddSeconds(8); while (!ready && !ended && DateTime.UtcNow < until && !cancel.IsCancellationRequested) { mpv.Poll(); Thread.Sleep(15); } if (!ready) return false; double duration = mpv.Number("duration"); if (m.Cue.Length == 0 && duration > 0) m.Duration = duration; m.Width = (int)mpv.Number("video-params/w"); m.Height = (int)mpv.Number("video-params/h"); m.Rate = (int)mpv.Number("audio-params/samplerate"); m.Channels = (int)mpv.Number("audio-params/channel-count"); m.Codec = "视频：" + mpv.Get("video-codec") + " / 音频：" + mpv.Get("audio-codec-name"); using var tracks = System.Text.Json.JsonDocument.Parse(mpv.Get("track-list")); bool video = tracks.RootElement.EnumerateArray().Any(t => t.GetProperty("type").GetString() == "video" && (!t.TryGetProperty("albumart", out var art) || !art.GetBoolean())); m.Kind = video ? "video" : "music"; return true; }, cancel);
         }
         finally { probeGate.Release(); }
     }

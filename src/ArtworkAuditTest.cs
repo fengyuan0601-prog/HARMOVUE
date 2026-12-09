@@ -117,6 +117,18 @@ internal static class ArtworkAuditTest
         using (var store = new Store(database))
             check(store.FindById(goneId) == null && store.FindById(trackId) != null && store.State.Music.Queue.Count == 2,
                 "removed records and repaired references persist on reopen");
+        string junkRoot = Path.Combine(mediaRoot, "junk");
+        var recycle = Directory.CreateDirectory(Path.Combine(junkRoot, "$RECYCLE.BIN"));
+        File.WriteAllText(Path.Combine(recycle.FullName, "$R12345.mp3"), "deleted song fixture");
+        recycle.Attributes |= FileAttributes.Hidden | FileAttributes.System;
+        File.WriteAllText(Path.Combine(junkRoot, "._song.flac"), "macOS resource fork fixture");
+        File.WriteAllText(Path.Combine(junkRoot, "component.ts"), "export const fixture = 1;");
+        using (var store = new Store(database))
+        {
+            Scanner.Scan(store, junkRoot, new Progress<string>(), default).GetAwaiter().GetResult();
+            check(!store.Media.Any(m => m.Path.StartsWith(junkRoot, StringComparison.OrdinalIgnoreCase)),
+                "scan skips the recycle bin, macOS companion files and files no reader can open");
+        }
         var first = ArtworkQuery.From(song);
         var second = ArtworkQuery.From(secondSong);
         var film = ArtworkQuery.From(new Media { Kind = "video", Title = "Night.of.the.Living.Dead.1968.1080p.BluRay" });

@@ -625,6 +625,10 @@ public static class Scanner
     public static readonly HashSet<string> Extensions = new(".mp3 .aac .m4a .flac .alac .ape .tta .wv .wav .aiff .aif .ogg .opus .wma".Split(' ').Concat(videoExtensions), StringComparer.OrdinalIgnoreCase);
     internal static bool IsVideoPath(string path) => videoExtensions.Contains(System.IO.Path.GetExtension(path));
     internal static bool IsMediaPath(string path) => Extensions.Contains(System.IO.Path.GetExtension(path));
+    // Media or CUE files, excluding macOS "._name" resource-fork companions.
+    internal static bool IsScannable(string path) =>
+        !System.IO.Path.GetFileName(path).StartsWith("._", StringComparison.Ordinal)
+        && (IsMediaPath(path) || System.IO.Path.GetExtension(path).Equals(".cue", StringComparison.OrdinalIgnoreCase));
     public static Media Read(string path)
     {
         var m = new Media { Path = System.IO.Path.GetFullPath(path), Title = System.IO.Path.GetFileNameWithoutExtension(path), Size = new FileInfo(path).Length, ModifiedUtc = File.GetLastWriteTimeUtc(path) };
@@ -768,12 +772,14 @@ public static class Scanner
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
             var batch = new List<Media>();
             var cueCache = cueStamps.GetValue(store, _ => new(StringComparer.OrdinalIgnoreCase));
-            var opts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+            // Hidden and system entries (the recycle bin, System Volume
+            // Information, sync metadata) are skipped, as Explorer does.
+            var opts = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Hidden | FileAttributes.System };
             var paths = new List<string>();
             foreach (string path in Directory.EnumerateFiles(root, "*", opts))
             {
                 cancel.ThrowIfCancellationRequested();
-                paths.Add(path);
+                if (IsScannable(path)) paths.Add(path);
             }
             var moved = store.ReconcileScannedVideoMoves(root, known.Values, paths, cancel);
             if (moved.Count > 0) relinks?.Report(moved);
@@ -822,9 +828,13 @@ public static class Scanner
                             if (known.TryGetValue(path, out var unchanged) && unchanged.ModifiedUtc == File.GetLastWriteTimeUtc(path) && unchanged.Size == new FileInfo(path).Length)
                             { progress.Report(path); continue; }
                             var m = Read(path);
-                            if (m.Kind == "video" || m.Codec == "未知")
-                                try { Enrichment.Probe(m, cancel).GetAwaiter().GetResult(); }
-                                catch (OperationCanceledException) { throw; } catch { }
+                            bool tagsRead = m.Codec != "未知", opened = tagsRead && m.Kind != "video";
+                            if (!opened)
+                                try { opened = Enrichment.Probe(m, cancel).GetAwaiter().GetResult() || tagsRead; }
+                                catch (OperationCanceledException) { throw; } catch { opened = tagsRead; }
+                            // Neither the tag reader nor the playback core can open it:
+                            // a damaged download, a foreign ".ts" source file and the like.
+                            if (!opened) { progress.Report("跳过：" + System.IO.Path.GetFileName(path) + " — 无法识别为音视频文件"); continue; }
                             batch.Add(m);
                         }
                         if (batch.Count >= 30) Flush();
