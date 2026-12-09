@@ -491,13 +491,18 @@ public sealed partial class Store : IDisposable
         string? snapshot = null;
         try
         {
-            snapshot = Directory.EnumerateFiles(dataDirectory, "before-restore-*.db").Select(path => new FileInfo(path))
-                .OrderByDescending(file => file.LastWriteTimeUtc).Select(file => file.Name).FirstOrDefault();
+            // Automatic copies written before a restore or a library reset are the newest known-good libraries.
+            snapshot = Directory.EnumerateFiles(dataDirectory, "before-*.db")
+                .Where(path => Path.GetFileName(path).StartsWith("before-restore-", StringComparison.OrdinalIgnoreCase)
+                    || Path.GetFileName(path).StartsWith("before-reset-", StringComparison.OrdinalIgnoreCase))
+                .Select(path => new FileInfo(path)).OrderByDescending(file => file.LastWriteTimeUtc).Select(file => file.Name).FirstOrDefault();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
-        return "资料库位于“" + dataDirectory + "”。可退出后把其中的 library.db（及同名 -wal、-shm 文件）移到别处保存，"
-            + "再启动 HARMOVUE 新建资料库，然后在“设置 → 数据 → 备份与恢复 → 恢复备份”中选择之前导出的 .db 备份"
-            + (snapshot == null ? "" : "，或数据位置中的 " + snapshot) + "。原文件不会被修改。";
+        return "1. 点“打开数据文件夹”，把其中的 library.db（以及同名的 -wal、-shm 文件）移到别处保存。\n"
+            + "2. 重新打开 HARMOVUE，会新建一个空的媒体库。\n"
+            + "3. 在“设置 → 数据 → 备份与恢复”里点“恢复备份”，选择你导出过的 .db 备份"
+            + (snapshot == null ? "。" : "，或数据文件夹里自动保留的 " + snapshot + "。") + "\n\n"
+            + "数据文件夹：" + dataDirectory;
     }
 
     public void Save()

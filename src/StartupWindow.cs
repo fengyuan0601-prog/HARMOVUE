@@ -328,6 +328,19 @@ internal sealed class StartupWindow : Form
 // folder, instead of a bare message box.
 internal sealed class StartupFailureWindow : Form
 {
+    // Users see a plain Chinese cause; the raw exception stays in error.log.
+    static string FriendlyCause(Exception error) => error switch
+    {
+        Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 26 or 11 } => "媒体库文件已损坏，或不是 HARMOVUE 的媒体库。",
+        Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 5 or 6 } => "媒体库正被其他程序占用。关闭其他 HARMOVUE 窗口后再试。",
+        Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 13 } => "磁盘空间不足，媒体库无法打开。",
+        Microsoft.Data.Sqlite.SqliteException => "媒体库无法读取。",
+        UnauthorizedAccessException => "没有权限访问数据文件夹。",
+        IOException => "数据文件夹无法读写，可能所在磁盘已断开或空间不足。",
+        InvalidDataException when error.Message.Contains("更新版本", StringComparison.Ordinal) => error.Message,
+        _ => "媒体库无法读取。"
+    };
+
     public StartupFailureWindow(string data, Exception error, bool light)
     {
         bool highContrast = SystemInformation.HighContrast;
@@ -348,7 +361,7 @@ internal sealed class StartupFailureWindow : Form
         };
         var detail = new Label
         {
-            Text = "你的媒体文件没有被修改。按下面的步骤恢复后重新打开 HARMOVUE。\n原因：" + error.Message,
+            Text = "你的媒体文件没有被修改。按下面的步骤恢复后重新打开 HARMOVUE。\n原因：" + FriendlyCause(error),
             AutoSize = false, AutoEllipsis = true, UseMnemonic = false, ForeColor = UiTheme.Muted, BackColor = BackColor,
             Font = new Font(Font.FontFamily, UiTheme.TypeScale.Label), Bounds = new Rectangle(P(28), P(62), P(504), P(46))
         };
