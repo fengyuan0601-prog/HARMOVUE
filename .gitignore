@@ -1,11 +1,15 @@
+# Build output and caches (repository root only)
+/.cache/
+/artifacts/
+/release/
 **/bin/
 **/obj/
-.cache/
-artifacts/
-release/
-**/Data/
-**/data/
-**/profile/
+# Personal libraries and test profiles. Anchored to the places where the
+# application or scripts create them, so a future source folder named
+# Data, data or profile is not hidden.
+/Data/
+/src/Data/
+/tests/**/Data/
 *.db
 *.db-*
 *.sqlite
