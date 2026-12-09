@@ -1,4 +1,6 @@
 {
+  "status": "historical",
+  "note": "Frozen record of how the initial public source tree (v1.0.4-source / 1.0.5) was derived from the private 1.0.4 application: 59 C# files at that time. It is intentionally not updated for later versions; their provenance is the public Git history and each release's BUILD_PROVENANCE.json.",
   "base_version": "1.0.4",
   "application_source_files": 59,
   "snapshot_date": "2026-11-14",

@@ -101,7 +101,33 @@ Function LocalMediaValidateRequestedTarget
  lm_requested_ok:
 FunctionEnd
 
+Var LocalMediaTargetValid
+
+; Final guard in the install section (also covers /S installs, which skip
+; the directory page). Nothing has been written when it rejects.
 Function LocalMediaValidateInstallDirectory
+ Call LocalMediaCheckInstallDirectory
+ StrCmp $LocalMediaTargetValid 1 lm_validate_ok
+ IfSilent +2
+ MessageBox MB_OK|MB_ICONEXCLAMATION "请选择专用的空文件夹，或现有的 HARMOVUE 安装目录。不能使用磁盘根目录、含其他文件的目录或目录链接。$\r$\n$\r$\n尚未写入任何文件。"
+ SetErrorLevel 87
+ Quit
+ lm_validate_ok:
+FunctionEnd
+
+; Directory page leave callback: keep the wizard open so another folder can
+; be chosen instead of ending setup.
+Function LocalMediaDirectoryPageLeave
+ Call LocalMediaCheckInstallDirectory
+ StrCmp $LocalMediaTargetValid 1 lm_leave_ok
+ MessageBox MB_OK|MB_ICONEXCLAMATION "这个文件夹不能用于安装：$\r$\n$INSTDIR$\r$\n$\r$\n请选择专用的空文件夹，或现有的 HARMOVUE 安装目录。不能使用磁盘根目录、含其他文件的目录或目录链接。尚未写入任何文件。"
+ Abort
+ lm_leave_ok:
+FunctionEnd
+
+; Sets $LocalMediaTargetValid to 1 for an acceptable target, 0 otherwise.
+Function LocalMediaCheckInstallDirectory
+ StrCpy $LocalMediaTargetValid 0
  System::Call 'kernel32::GetFullPathNameW(w "$INSTDIR", i ${NSIS_MAX_STRLEN}, w .r0, p 0) i.r1'
  IntCmp $1 0 lm_target_reject
  IntCmp $1 ${NSIS_MAX_STRLEN} lm_target_reject 0 lm_target_reject
@@ -160,12 +186,10 @@ Function LocalMediaValidateInstallDirectory
  Pop $1
  Pop $0
  lm_target_ok:
+ StrCpy $LocalMediaTargetValid 1
  Return
  lm_target_reject:
- IfSilent +2
- MessageBox MB_OK|MB_ICONEXCLAMATION "请选择专用的空文件夹，或现有的 HARMOVUE 安装目录。不能使用磁盘根目录、含其他文件的目录或目录链接。$\r$\n$\r$\n尚未写入任何文件。"
- SetErrorLevel 87
- Quit
+ StrCpy $LocalMediaTargetValid 0
 FunctionEnd
 
 Function un.LocalMediaDeleteOwnedFile

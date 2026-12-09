@@ -1,6 +1,24 @@
 name: 问题反馈
 description: 报告可复现的问题
 body:
+  - type: input
+    id: version
+    attributes:
+      label: HARMOVUE 版本
+      description: 安装的版本号（“关于”或 Windows“设置 → 应用”中可见，例如 1.1.2）；自行构建时填写源码提交。
+      placeholder: 1.1.2
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: 安装方式
+      options:
+        - 官方安装包（GitHub Release）
+        - 自行构建
+        - 其他
+    validations:
+      required: true
   - type: textarea
     id: behavior
     attributes:
@@ -18,6 +36,11 @@ body:
     id: environment
     attributes:
       label: 环境
-      description: Windows版本、缩放、源码提交、libmpv来源和版本、相关设备。
+      description: Windows 版本与内部版本号、显示缩放、相关设备（显示器、音频设备）。自行构建时注明 libmpv 来源和版本。
     validations:
       required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: 错误日志（可选）
+      description: 资料库目录中的 error.log 相关片段。日志包含文件路径，请先删去用户名和私人目录。

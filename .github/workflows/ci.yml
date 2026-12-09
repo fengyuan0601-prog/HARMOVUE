@@ -12,17 +12,34 @@ concurrency:
 jobs:
   source:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
+      # Third-party actions are pinned to full commit SHAs.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           global-json-file: global.json
-      - name: Compile without bundled playback runtime
+      - name: Compile without bundled playback runtime (PowerShell 7)
         shell: pwsh
-        run: ./tools/build.ps1 -SourceOnly
-      - name: Search and data regression checks
-        shell: pwsh
-        run: ./tools/test.ps1 -Application ./artifacts/app/LocalMedia.exe
+        run: ./tools/build.ps1 -SourceOnly -OutputDirectory ./artifacts/app
+      - name: Search and library-data regression checks (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./tools/test.ps1 -Application ./artifacts/app/LocalMedia.exe -WorkDirectory ./artifacts/tests
+      # Compile check only, never published. No NSIS download is added here:
+      # there is no independently verified SHA256 of the upstream NSIS archive
+      # to pin, so the step uses the NSIS that the GitHub Windows runner image
+      # already provides and skips with a notice when the image has none.
+      # Official installers are built with NSIS 3.04 by tools/release.ps1.
+      - name: Compile the NSIS installer script in test mode (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (!(Test-Path -LiteralPath $makensis)) {
+            Write-Output '::notice::NSIS is not present on this runner image; installer compile check skipped.'
+            exit 0
+          }
+          & $makensis /VERSION
+          ./tools/Compile-Installer.ps1 -PayloadDirectory ./artifacts/app -EvidenceDirectory ./artifacts/installer-check `
+            -MakeNsis $makensis -TestOnly -AllowMissingNative
