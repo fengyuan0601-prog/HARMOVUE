@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 HARMOVUE contributors
+
+namespace LocalMedia;
+
+// Headless checks for the main-window flow helpers: open requests, error
+// text, list names, path shortening, column names, update tag parsing and
+// window placement. Runs after --test-library-data.
+static class UiFlowTest
+{
+    public static void Run(string data)
+    {
+        var results = new List<string>();
+        void Check(bool ok, string label)
+        {
+            results.Add((ok ? "PASS " : "FAIL ") + label);
+            File.WriteAllLines(Path.Combine(data, "ui-flow-test.txt"), results);
+            if (!ok) throw new Exception(label);
+        }
+
+        // N5/N6: open requests.
+        string dir = @"C:\媒体";
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { dir + @"\a.flac", dir + @"\b.mp4", dir + @"\list.m3u8", dir + @"\disc.cue", dir + @"\notes.txt" };
+        var request = OpenRequest.Classify([dir + @"\a.flac", dir + @"\A.FLAC", dir + @"\b.mp4", dir + @"\list.m3u8", dir + @"\disc.cue", dir + @"\notes.txt", dir + @"\gone.mp3", dir + @"\专辑"],
+            path => path.EndsWith("专辑", StringComparison.Ordinal), existing.Contains);
+        Check(request.Media.Length == 2 && request.Cues.Length == 1 && request.Playlists.Length == 1 && request.Folders.Length == 1 && request.Unsupported == 1 && request.Missing == 1,
+            "open request: media, CUE, playlist and folder are separated; duplicates, other types and missing files are not opened");
+        Check(!OpenRequest.IsOpenable(@"C:\x\setup.exe") && !OpenRequest.IsOpenable(@"C:\x\photo.jpg") && OpenRequest.IsOpenable(@"C:\x\song.FLAC") && OpenRequest.IsOpenable(@"C:\x\a.M3U"),
+            "only media, playlist and CUE extensions are openable");
+        var merged = OpenRequest.MergeBatch([[dir + @"\第10集.mp4"], [dir + @"\第2集.mp4"], [dir + @"\第1集.mp4", dir + @"\第2集.mp4"]]);
+        Check(merged.SequenceEqual([dir + @"\第1集.mp4", dir + @"\第2集.mp4", dir + @"\第10集.mp4"]), "Explorer multi-select batch merges into one natural-order queue");
+        Check(OpenRequest.MergeBatch([["b", "a"]]).SequenceEqual(["b", "a"]), "a single request keeps its own order");
+
+        // V6: people see Chinese, never raw exception text.
+        Check(MainWindow.UserMessage(new IOException("There is not enough space on the disk.", unchecked((int)0x80070070))).Contains("存储空间不足"), "disk full maps to the storage message");
+        Check(MainWindow.UserMessage(new UnauthorizedAccessException("Access to the path 'X' is denied.")) == "没有访问权限。请检查文件或文件夹的权限后重试。", "access denied maps to Chinese");
+        Check(MainWindow.UserMessage(new InvalidOperationException("Sequence contains no elements")) == "操作未完成。详细信息已记录到日志。", "unknown exception text is not shown");
+        Check(MainWindow.UserMessage(new FileNotFoundException("文件暂时离线或位置已变更。")) == "文件暂时离线或位置已变更。", "our own Chinese messages are kept");
+        Check(!MainWindow.UserMessage(new DirectoryNotFoundException(@"Could not find a part of the path 'E:\x'.")).Contains("path"), "directory errors do not leak the English message");
+
+        // U19: list names.
+        var lists = new List<MediaList> { new() { Name = "夜跑", Video = false }, new() { Name = "课程", Video = true } };
+        Check(MainWindow.ValidateListName("   ", false, null, lists) == "歌单名称不能为空。", "an empty playlist name is rejected");
+        Check(MainWindow.ValidateListName("夜跑", false, null, lists) == "已有同名歌单。" && MainWindow.ValidateListName("夜跑", true, null, lists) == null,
+            "duplicate names are rejected per kind");
+        Check(MainWindow.ValidateListName("夜跑", false, lists[0], lists) == null, "renaming to the same name is allowed");
+
+        // V7: middle ellipsis keeps the file name.
+        Func<string, int> measure = text => text.Length * 7;
+        string path = @"E:\媒体\视频\课程\第一季\第01课 开场.mp4";
+        string shortened = MainWindow.MiddleEllipsis(path, 22 * 7, measure);
+        Check(shortened.EndsWith("第01课 开场.mp4", StringComparison.Ordinal) && shortened.Contains('…') && measure(shortened) <= 22 * 7 && shortened.StartsWith(@"E:\", StringComparison.Ordinal),
+            "middle ellipsis keeps the drive and file name: " + shortened);
+        Check(MainWindow.MiddleEllipsis(path, 400 * 7, measure) == path, "a path that fits is unchanged");
+        string tiny = MainWindow.MiddleEllipsis(path, 6 * 7, measure);
+        Check(measure(tiny) <= 6 * 7 && tiny.StartsWith('…') && tiny.EndsWith(".mp4", StringComparison.Ordinal), "a very narrow label keeps the extension");
+        var video = new Media { Kind = "video", Duration = 3725, Watch = "未看完", Position = 61, Width = 1920, Height = 1080, Codec = "H.264", Category = "课程", Size = 734003200 };
+        var lines = MainWindow.VideoDetailLines(video);
+        Check(lines[0] == "时长  01:02:05   观看  未看完（01:01）   画面  1920 × 1080" && lines[1] == "格式  H.264   分类  课程   大小  700.0 MB",
+            "video detail values all carry field labels: " + string.Join(" | ", lines));
+
+        // V1: video columns use video terms; an unwatched video shows no 00:00.
+        Check(MainWindow.GridHeadings("视频库").SequenceEqual(["标题", "分类", "文件夹", "时长", "观看"]) && MainWindow.GridHeadings("音乐库")[1] == "歌手",
+            "video list headings use video terms");
+        Check(MainWindow.VideoStatusText(new Media { Watch = "未看" }, false) == "未看" && MainWindow.VideoStatusText(new Media { Watch = "未看完", Position = 75 }, false) == "未看完 · 01:15"
+            && MainWindow.VideoStatusText(new Media { Watch = "已看", Position = 0 }, true) == "播放中", "video status shows progress only when there is some");
+        Check(MainWindow.FilterLabel(@"目录：E:\媒体\电影") == "电影" && MainWindow.FilterLabel("分类：课程") == "课程" && MainWindow.FilterLabel("未看") == "未看", "filter pill labels are short names");
+
+        // U17: the album wall signature ignores play history.
+        var shelfA = new[] { new VirtualShelfItem("k1", "晨光", "乐队"), new VirtualShelfItem("k2", "夜航", "乐队") };
+        var shelfB = new[] { new VirtualShelfItem("k1", "晨光", "乐队"), new VirtualShelfItem("k2", "夜航", "乐队") };
+        Check(MainWindow.ShelfSignature(shelfA) == MainWindow.ShelfSignature(shelfB) && MainWindow.ShelfSignature(shelfA) != MainWindow.ShelfSignature(shelfA.Take(1)),
+            "unchanged shelf content keeps the album wall (and its scroll)");
+
+        // P4: update check parsing and schedule.
+        Check(UpdateCheck.ParseTag("v1.2.0") == new Version(1, 2, 0) && UpdateCheck.ParseTag("1.1") == new Version(1, 1, 0) && UpdateCheck.ParseTag("v1.2.0-beta") == null && UpdateCheck.ParseTag("latest") == null,
+            "release tags parse; pre-release and odd tags are ignored");
+        var release = UpdateCheck.Parse("{\"tag_name\":\"v1.2.0\",\"html_url\":\"https://github.com/fengyuan0601-prog/HARMOVUE/releases/tag/v1.2.0\",\"draft\":false,\"prerelease\":false}");
+        Check(release != null && release.Page.StartsWith(UpdateCheck.ReleasePagePrefix, StringComparison.Ordinal) && UpdateCheck.IsNewer(release.Version, new Version(1, 1, 2, 0)) && !UpdateCheck.IsNewer(new Version(1, 1, 2), new Version(1, 1, 2, 0)),
+            "a newer release is detected; the same version is not");
+        var foreign = UpdateCheck.Parse("{\"tag_name\":\"v9.0.0\",\"html_url\":\"https://example.invalid/download\"}");
+        Check(foreign?.Page == UpdateCheck.ReleasesPage, "a release link outside the project's GitHub page is replaced by the releases page");
+        Check(UpdateCheck.Parse("{\"tag_name\":\"v9.0.0\",\"prerelease\":true}") == null, "pre-releases are not offered");
+        var now = new DateTime(2026, 12, 9, 12, 0, 0, DateTimeKind.Utc);
+        Check(!UpdateCheck.Due(false, null, now) && UpdateCheck.Due(true, null, now) && !UpdateCheck.Due(true, now.AddHours(-3), now) && UpdateCheck.Due(true, now.AddHours(-25), now),
+            "update check is off by default and runs at most once a day");
+        Check(!new AppState().CheckUpdates, "the update check setting defaults to off");
+
+        // U19: window placement.
+        var area = new Rectangle(0, 0, 1366, 728);
+        var minimum = WindowPlacement.Minimum(1.5f, area);
+        Check(minimum.Width <= area.Width && minimum.Height <= area.Height, "minimum window size fits a small work area at 150 %");
+        var clamped = WindowPlacement.Clamp(new Rectangle(3000, 200, 1600, 1000), [area], minimum);
+        Check(area.Contains(clamped), "a window saved on a missing screen comes back inside the work area");
+        var second = new Rectangle(1366, 0, 1920, 1040);
+        var kept = WindowPlacement.Clamp(new Rectangle(1500, 100, 1400, 800), [area, second], minimum);
+        Check(kept == new Rectangle(1500, 100, 1400, 800), "a window on a connected second screen keeps its place");
+        File.WriteAllLines(Path.Combine(data, "ui-flow-test.txt"), results);
+    }
+}

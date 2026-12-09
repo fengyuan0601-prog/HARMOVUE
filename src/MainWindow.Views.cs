@@ -102,6 +102,7 @@ public sealed partial class MainWindow
     }
     void CheckCardAvailability(Label detail, Media media)
     {
+        if (HeldOffline(media)) { detail.Text = "文件离线"; return; }
         var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         detail.Disposed += (_, _) => cancellation.Cancel();
@@ -115,7 +116,7 @@ public sealed partial class MainWindow
                 detail.BeginInvoke((Action)(() =>
                 {
                     if (detail.IsDisposed) return;
-                    detail.Text = "文件暂时离线";
+                    detail.Text = "文件离线";
                     detail.ForeColor = UiTheme.Warning;
                 }));
             }
@@ -128,9 +129,32 @@ public sealed partial class MainWindow
         var media = player.Current; lastNowId = media?.Id;
         if (media == null)
         {
+            // Nothing loaded: offer the useful next steps instead of a bare label.
             var empty = new GlassCanvas { Dock = DockStyle.Fill };
-            var hint = Caption("尚未播放", 17); hint.Dock = DockStyle.Fill; hint.TextAlign = ContentAlignment.MiddleCenter;
-            empty.Controls.Add(hint); content.Controls.Add(empty); empty.BringToFront(); return;
+            var title = Caption("现在没有正在播放的内容", 20); title.TextAlign = ContentAlignment.MiddleCenter; title.AutoEllipsis = false;
+            var hint = Caption("继续上次的音乐或视频，或者从媒体库中选择。", 10, UiTheme.Muted); hint.TextAlign = ContentAlignment.MiddleCenter;
+            var row = new GlassFlowPanel { WrapContents = false, AutoSize = false };
+            bool hasMusic = store.State.Music.Queue.Count > 0, hasVideo = store.State.Video.Queue.Count > 0;
+            var buttons = new List<UiButton>();
+            if (hasMusic) buttons.Add((UiButton)Button("继续听", () => ResumeSession("music", true), 108, 40));
+            if (hasVideo) buttons.Add((UiButton)Button("继续看", () => ResumeSession("video", true), 108, 40));
+            buttons.Add((UiButton)Button("浏览音乐库", () => Navigate("音乐库"), 120, 40));
+            buttons.Add((UiButton)Button("浏览视频库", () => Navigate("视频库"), 120, 40));
+            buttons[0].Style = UiButtonStyle.Primary;
+            for (int i = 1; i < buttons.Count; i++) buttons[i].Style = UiButtonStyle.Secondary;
+            row.Controls.AddRange([.. buttons]);
+            empty.Controls.AddRange([title, hint, row]);
+            void ArrangeEmpty()
+            {
+                float s = dpiReady ? dpiFactor : 1; int P(float v) => (int)(v * s);
+                int width = row.Controls.Cast<Control>().Sum(c => c.Width + c.Margin.Horizontal);
+                int top = Math.Max(P(24), empty.ClientSize.Height / 2 - P(80));
+                title.SetBounds(P(24), top, Math.Max(P(100), empty.ClientSize.Width - P(48)), P(40));
+                hint.SetBounds(P(24), top + P(46), Math.Max(P(100), empty.ClientSize.Width - P(48)), P(24));
+                row.SetBounds(Math.Max(0, (empty.ClientSize.Width - width) / 2), top + P(92), width, P(48));
+            }
+            empty.Resize += (_, _) => ArrangeEmpty();
+            content.Controls.Add(empty); empty.BringToFront(); layoutAlbumShelf = ArrangeEmpty; return;
         }
         if (media.Kind == "video")
         {
@@ -150,12 +174,12 @@ public sealed partial class MainWindow
         Item(store.State.DesktopLyrics ? "关闭桌面歌词" : "显示桌面歌词", ToggleDesktopLyrics);
         if (store.State.DesktopLyrics) Item(store.State.DesktopLyricsLocked ? "解锁桌面歌词" : "锁定桌面歌词", ToggleDesktopLyricsLock);
         Item(TopMost ? "取消窗口置顶" : "窗口置顶", () => { TopMost = !TopMost; });
-        Item("音频详情", () => { using var mediaMenu = Menu(media); mediaMenu.Items.Cast<ToolStripItem>().First(x => x.Text == "音视频详情").PerformClick(); });
+        Item("详情", () => ShowMediaDetails(media));
         Item("选择音轨…", () => ChooseTrack("audio", "aid"));
-        Item("定时停止…", SetStopTimer);
+        Item("定时停止…", ChooseStopTimer);
         menu.Items.Add(new ToolStripSeparator());
         Item("歌词…", () => ShowLyrics(media));
-        Item("查看完整播放队列", () => Navigate("播放队列"));
+        Item("查看播放队列", () => Navigate("播放队列"));
         UiMenus.DisposeAfterClose(menu, this);
         menu.Show(anchor, new Point(0, anchor.Height));
     }

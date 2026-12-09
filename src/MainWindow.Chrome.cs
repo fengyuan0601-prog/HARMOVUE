@@ -11,7 +11,6 @@ public sealed partial class MainWindow
     readonly SurfacePanel searchShell = new() { Width = 220, Height = 36, Radius = 18, ShowBorder = false, SolidSurface = true, BackColor = UiTheme.Surface };
     readonly PictureBox footerCover = new CoverPictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = UiTheme.Surface, Cursor = Cursors.Hand };
     readonly Label footerSubtitle = new GlassLabel() { ForeColor = UiTheme.Muted, AutoEllipsis = true };
-    readonly Label footerOutput = new GlassLabel() { ForeColor = UiTheme.Muted, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleRight };
     UiButton transportPlay = null!, transportPrevious = null!, transportNext = null!, queueShortcut = null!, volumeShortcut = null!;
     string? footerMediaId;
     readonly Label pageHeading = new GlassLabel() { AutoEllipsis = true };
@@ -19,18 +18,26 @@ public sealed partial class MainWindow
     UiButton addMediaButton = null!, shuffleButton = null!, repeatButton = null!, transportMore = null!, lyricsShortcut = null!;
     int openPlaybackMenus;
     bool searchExpanded;
+    UiButton searchClear = null!;
 
 
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); UiTheme.WindowChrome(this, !immersiveVideo); }
 
     void Navigate(string destination)
     {
+        if (TryReturnFromVideo(destination)) return;
+        // The search box holds a query only on the results page; choosing
+        // another page from the rail leaves search.
+        bool leavingSearch = search.Text.Length > 0 && page == "首页";
+        if (search.Text.Length > 0) { searchTimer.Stop(); search.Text = ""; searchTimer.Stop(); if (leavingSearch && searchReturn is { } before) PushEntry(before); searchReturn = null; }
+        if (destination != page) { if (!leavingSearch) PushLocation(); settingsPanel = null; }
+        navigationVersion++;
         bool returnToVideo = destination == "视频库" && page == "正在播放" && rememberedVideoContext != null;
         if (immersiveVideo) ExitVideoPresentation();
         if (destination != "音乐库") albumPreview = null;
         page = destination;
         if (returnToVideo) restoreVideoFocus = true;
-        else if (destination != "视频库" || drawnVideoContext == null) { group = "全部"; selectedList = null; detailId = null; }
+        else if (destination != "视频库" || drawnVideoContext == null) { group = "全部"; detailId = null; }
         if (destination == "视频库") RequestGpuWarmup();
         Render();
         if (destination is "视频库" or "收藏" or "首页") RequestVideoFileCheck();
@@ -68,6 +75,11 @@ public sealed partial class MainWindow
         search.BorderStyle = BorderStyle.None; search.BackColor = UiTheme.Surface; search.ForeColor = UiTheme.Ink; search.PlaceholderText = "搜索"; search.AccessibleName = "搜索音乐与视频";
         tips.SetToolTip(search, "搜索音乐、视频或文件 · 支持拼音 · Ctrl+F");
         searchShell.Controls.Add(search);
+        searchClear = new UiButton { Text = "清除搜索", AccessibleName = "清除搜索", IconOnly = true, Glyph = "", Style = UiButtonStyle.Quiet, Visible = false, TabStop = false };
+        searchClear.Click += (_, _) => { ClearSearch(); search.Focus(); };
+        tips.SetToolTip(searchClear, "清除搜索 · Esc");
+        searchShell.Controls.Add(searchClear);
+        search.TextChanged += (_, _) => { bool show = search.Text.Length > 0; if (searchClear.Visible != show) { searchClear.Visible = show; LayoutSearch(); } };
         searchShell.Cursor = Cursors.Hand;
         searchShell.Click += (_, _) => { searchExpanded = true; LayoutChrome(); search.Focus(); };
         search.LostFocus += (_, _) => { if (search.Text.Length == 0) { searchExpanded = false; LayoutChrome(); } };
@@ -82,6 +94,7 @@ public sealed partial class MainWindow
         status.ForeColor = UiTheme.Muted; status.Font = OwnedFont(8); status.Height = 20; status.Padding = new Padding(44, 0, 20, 0); status.Visible = false;
         status.TextChanged += (_, _) => { messageUntil = DateTime.Now.AddSeconds(8); status.Visible = !string.IsNullOrEmpty(status.Text); UiAccessibility.Announce(status, status.Text); };
         main.Controls.Add(content); main.Controls.Add(toolbar); main.Controls.Add(status);
+        BuildNoticeBanner();
         BuildNowRail();
         Controls.Add(main); Controls.Add(nav); Controls.Add(nowRail); Controls.Add(playerBar);
 
@@ -90,7 +103,6 @@ public sealed partial class MainWindow
         now.AutoEllipsis = true; now.Height = 24; now.Text = "尚未播放"; now.Font = OwnedFont(10.5f);
         now.Cursor = Cursors.Hand; now.Click += (_, _) => Navigate("正在播放");
         footerSubtitle.Font = OwnedFont(8.5f); footerSubtitle.Text = "";
-        footerOutput.Font = OwnedFont(8);
         clock.Font = OwnedFont(8.5f); clock.ForeColor = UiTheme.Muted;
         seek.BackColor = volume.BackColor = playerBar.BackColor; seek.AccessibleName = "播放进度"; volume.AccessibleName = "音量";
         transportPrevious = IconButton("上一首", UiTheme.Previous, () => Transport(() => player.Next(true)));
@@ -102,17 +114,19 @@ public sealed partial class MainWindow
         volumeShortcut = IconButton("音量与输出设备", UiTheme.Volume, ShowVolumeMenu);
         transportMore = IconButton("更多播放选项", UiTheme.More, ShowMusicPlaybackMenu);
         lyricsShortcut = IconButton("正在播放与歌词", UiTheme.Music, () => Navigate("正在播放"));
-        playerBar.Controls.AddRange([footerCover, now, footerSubtitle, transportPrevious, transportPlay, transportNext, seek, clock, volume, queueShortcut, volumeShortcut, footerOutput, shuffleButton, repeatButton, transportMore, lyricsShortcut]);
+        playerBar.Controls.AddRange([footerCover, now, footerSubtitle, transportPrevious, transportPlay, transportNext, seek, clock, volume, queueShortcut, volumeShortcut, shuffleButton, repeatButton, transportMore, lyricsShortcut]);
         playerBar.Resize += (_, _) => LayoutPlayerBar();
         volume.Value = store.State.Volume;
         volume.ValueChanged += (_, _) => Try(() => { store.State.Volume = volume.Value; player.SetEngineOption("volume", volume.Value); });
-        Disposed += (_, _) => { tips.Dispose(); footerCover.Image?.Dispose(); railCover.Image?.Dispose(); };
+        Disposed += (_, _) => { tips.Dispose(); footerCover.Image?.Dispose(); };
         LayoutHeader(); LayoutSearch(); LayoutPlayerBar();
     }
     void LayoutSearch()
     {
         float s = dpiReady ? dpiFactor : 1;
-        search.SetBounds((int)(42 * s), Math.Max(1, (searchShell.Height - search.PreferredHeight) / 2), Math.Max(30, searchShell.Width - (int)(56 * s)), search.PreferredHeight);
+        int clear = searchClear is { Visible: true } ? (int)(30 * s) : 0;
+        search.SetBounds((int)(42 * s), Math.Max(1, (searchShell.Height - search.PreferredHeight) / 2), Math.Max(30, searchShell.Width - (int)(56 * s) - clear), search.PreferredHeight);
+        searchClear?.SetBounds(searchShell.Width - (int)(34 * s), (searchShell.Height - (int)(28 * s)) / 2, (int)(28 * s), (int)(28 * s));
     }
     void LayoutHeader()
     {
@@ -185,7 +199,7 @@ public sealed partial class MainWindow
             volumeShortcut.SetBounds(w - P(138), P(30), P(32), P(34));
             queueShortcut.SetBounds(w - P(96), P(30), P(32), P(34));
             transportMore.SetBounds(w - P(54), P(30), P(32), P(34));
-            volume.Visible = shuffleButton.Visible = repeatButton.Visible = footerOutput.Visible = false;
+            volume.Visible = shuffleButton.Visible = repeatButton.Visible = false;
             transportMore.Visible = true;
             return;
         }
@@ -224,7 +238,7 @@ public sealed partial class MainWindow
             menu.Items.Add("打开或关闭桌面歌词", null, (_, _) => ToggleDesktopLyrics());
             menu.Items.Add("迷你播放器", null, (_, _) => MiniWindow());
         }
-        menu.Items.Add("查看完整队列", null, (_, _) => Navigate("播放队列"));
+        menu.Items.Add("查看播放队列", null, (_, _) => Navigate("播放队列"));
         menu.Items.Add("继续听", null, (_, _) => ResumeSession("music"));
         menu.Items.Add("继续看", null, (_, _) => ResumeSession("video", true));
         UiMenus.DisposeAfterClose(menu, this);
@@ -246,7 +260,7 @@ public sealed partial class MainWindow
             shuffleButton.Selected = store.State.Shuffle; repeatButton.Selected = store.State.Repeat != "off";
             lyricsShortcut.Enabled = media?.Kind == "music";
             lyricsShortcut.Selected = page == "正在播放" && media?.Kind == "music";
-            tips.SetToolTip(repeatButton, "循环：" + (store.State.Repeat == "one" ? "单曲" : store.State.Repeat == "all" ? "列表" : "关闭"));
+            tips.SetToolTip(repeatButton, "循环：" + (store.State.Repeat == "one" ? "单曲" : store.State.Repeat == "all" ? "列表循环" : "关闭"));
         }
         if (media?.Id != footerMediaId)
         {
@@ -254,13 +268,20 @@ public sealed partial class MainWindow
             if (media != null) LoadCover(media, footerCover);
             footerCover.Invalidate();
         }
-        if (media != null && footerOutput.Visible) footerOutput.Text = OutputDescription();
         UpdateNowRail();
     }
+    // One set of column names per page, used both when the table is created
+    // and when it is re-themed. Video uses video terms; mixed pages name both.
+    internal static string[] GridHeadings(string page) => page switch
+    {
+        "音乐库" => ["歌曲", "歌手", "专辑", "时长", "状态"],
+        "视频库" => ["标题", "分类", "文件夹", "时长", "观看"],
+        _ => ["标题", "歌手 / 分类", "专辑 / 文件夹", "时长", "状态"],
+    };
     LibraryChromeEnvironment? appliedGridTheme;
     void ThemeGrid(DataGridView table, GridFileAvailability availability, bool initialize = true)
     {
-        string[] headings = page == "音乐库" ? ["歌曲", "歌手", "专辑", "时长", "状态"] : ["标题", "分类 / 歌手", "文件夹 / 专辑", "时长", "状态"];
+        string[] headings = GridHeadings(page);
         var environment = CurrentLibraryChromeEnvironment();
         if (!initialize && appliedGridTheme == environment)
         {

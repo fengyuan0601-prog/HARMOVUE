@@ -9,7 +9,15 @@ public sealed partial class MainWindow
     int videoShelfPage, musicShelfPage;
     string videoShelfKey = "", musicShelfKey = "";
     readonly Dictionary<string, (VirtualMediaShelf Shelf, string Source)> libraryShelves = [];
-    string ShelfKey(string mode) => string.Join('\u001f', page, mode, group, search.Text.Trim(), selectedList?.Name ?? "", selectedList == null ? "" : string.Join('\u001e', selectedList.Items));
+    string ShelfKey(string mode) => string.Join('\u001f', page, mode, group, page == "首页" ? search.Text.Trim() : "");
+    // What a shelf shows, not when the library last changed: playing a song
+    // bumps store.Revision (LastPlayed) but must not reset the album wall.
+    internal static string ShelfSignature(IEnumerable<VirtualShelfItem> items)
+    {
+        var hash = new HashCode(); int count = 0;
+        foreach (var item in items) { hash.Add(item.Id); hash.Add(item.Title); hash.Add(item.Detail); count++; }
+        return count + ":" + hash.ToHashCode().ToString("x8");
+    }
     string ShelfSource(string key, int index) => $"{key}|{index}|{store.Revision}|{searchRevision}|{searchPending}";
     VirtualMediaShelf AcquireShelf(string name, string source, bool video, out bool unchanged)
     {
@@ -65,11 +73,11 @@ public sealed partial class MainWindow
     Task<Bitmap?> LoadShelfCover(VirtualMediaShelf shelf, VirtualShelfItem item, Media media, CancellationToken cancel)
     {
         var source = MakeCoverSource(media);
-        string cue = media.Cue; bool missing = media.CueTrackMissing;
+        string cue = media.Cue; bool missing = media.CueTrackMissing; bool held = HeldOffline(media);
         return Task.Run(async () =>
         {
             cancel.ThrowIfCancellationRequested();
-            bool online = !missing && File.Exists(source.Path) && (cue.Length == 0 || File.Exists(cue));
+            bool online = !missing && !held && File.Exists(source.Path) && (cue.Length == 0 || File.Exists(cue));
             if (!cancel.IsCancellationRequested && !shelf.IsDisposed && shelf.IsHandleCreated)
                 try { shelf.BeginInvoke((Action)(() => { if (!shelf.IsDisposed && !cancel.IsCancellationRequested) shelf.UpdateDetail(item.Id, online ? item.Detail : "文件离线"); })); } catch (InvalidOperationException) { }
             return await ReadCover(source, cancel).ConfigureAwait(false);

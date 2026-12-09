@@ -20,7 +20,7 @@ public sealed partial class MainWindow
         }
         catch (Exception error)
         {
-            if (request == playbackRequest && !shuttingDown && !IsDisposed) status.Text = error.Message;
+            if (request == playbackRequest && !shuttingDown && !IsDisposed) ReportPlaybackError(error);
         }
     }
     void TogglePlayback()
@@ -45,13 +45,22 @@ public sealed partial class MainWindow
         {
             var session = kind == "video" ? store.State.Video : store.State.Music;
             var entries = session.Queue.Select(store.FindById).ToArray();
-            if (entries.Length == 0) { CancelPendingPlayback(); return false; }
+            if (entries.Length == 0 || entries.All(entry => entry == null))
+            {
+                CancelPendingPlayback();
+                string library = kind == "video" ? "视频库" : "音乐库";
+                ShowNotice(QueueNotice, kind == "video" ? "还没有可继续观看的视频。从视频库选择一个开始播放。" : "播放队列为空。从音乐库选择歌曲开始播放。", NoticeLevel.Info,
+                    page == library ? null : "浏览" + library, page == library ? null : () => Navigate(library), 6);
+                return false;
+            }
+            int navigationAtRequest = navigationVersion;
+            if (showPage && kind == "video") RememberVideoReturn();
             bool started = await PrepareAndPlayCore(entries, Math.Clamp(session.Index, 0, entries.Length - 1), resume, null,
                 format => player.ResumePrepared(kind, resume, format, position, paused));
-            if (started && showPage && !shuttingDown) { page = "正在播放"; Render(); SyncVideoPresentation(); }
+            if (started && showPage && !shuttingDown && navigationVersion == navigationAtRequest && page != "正在播放") { navigationVersion++; page = "正在播放"; Render(); SyncVideoPresentation(); }
             return started;
         }
-        catch (Exception e) { if (!shuttingDown && !IsDisposed) { status.Text = e.Message; messageUntil = DateTime.Now.AddSeconds(8); } return false; }
+        catch (Exception e) { if (!shuttingDown && !IsDisposed) ReportPlaybackError(e); return false; }
     }
     internal void RequestMediaCommand(string command)
     {

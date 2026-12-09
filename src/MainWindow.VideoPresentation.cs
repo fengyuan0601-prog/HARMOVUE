@@ -234,7 +234,7 @@ public sealed partial class MainWindow
     {
         float s = dpiReady ? dpiFactor : 1; int w = playerBar.ClientSize.Width;
         int P(float value) => (int)Math.Round(value * s);
-        transportMore.Visible = lyricsShortcut.Visible = footerOutput.Visible = false;
+        transportMore.Visible = lyricsShortcut.Visible = false;
         bool compact = w < P(860), narrow = w < P(600);
         int edge = P(20), center = w / 2, rowTop = P(10), rowHeight = P(48);
         int cover = P(44);

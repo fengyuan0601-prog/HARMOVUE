@@ -32,7 +32,7 @@ public sealed partial class MainWindow
             bool changed = await Task.Run(() => store.RefreshVideoFiles(request.Token, changedPaths), request.Token);
             if (changed && !request.IsCancellationRequested && !shuttingDown && !restoringLibrary && !IsDisposed
                 && page is "首页" or "视频库" or "收藏")
-                Render();
+                RefreshCurrentPage(); // Keeps the page, group and scroll position.
         }
         catch (OperationCanceledException) { }
         catch (Exception error)
@@ -105,10 +105,10 @@ public sealed partial class MainWindow
             player.ApplyVideoRelinks([recovered]);
             status.Text = "已恢复视频关联";
             messageUntil = DateTime.Now.AddSeconds(4);
-            Render();
+            RefreshCurrentPage();
         }
         catch (OperationCanceledException) { }
-        catch (Exception error) { if (!shuttingDown) MessageBox.Show(this, error.Message, "重新关联视频"); }
+        catch (Exception error) { if (!shuttingDown) { try { Diagnostics.Log(store.DirectoryPath, error); } catch { } ShowNotice(PlaybackNotice, "无法重新关联视频：" + UserMessage(error)); } }
         finally { applyingDirectoryRenames = null; }
     }
 }

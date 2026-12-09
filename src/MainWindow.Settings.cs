@@ -7,10 +7,12 @@ public sealed partial class MainWindow
 {
     static string ProductVersionLabel => typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "未知版本";
     readonly List<(string Value, UiButton Button)> settingsThemeChoices = [];
+    GlassCanvas? settingsPanel; int settingsScrollY;
 
     void BuildSettingsPage()
     {
         var panel = new GlassCanvas { Dock = DockStyle.Fill, AutoScroll = true };
+        settingsPanel = panel; int restoreScroll = settingsScrollY; bool firstArrange = true;
         var blocks = new List<Control>();
         void Section(string title)
         {
@@ -33,6 +35,7 @@ public sealed partial class MainWindow
             return detail;
         }
         UiButton Action(string title, Action action, int width = 120) => (UiButton)Button(title, action, width, 36);
+        static UiButton Named(UiButton button, string name) { button.AccessibleName = name; return button; }
         void Toggle(string title, string description, bool value, Action<bool> set, bool showDetail = false)
         {
             var toggle = new SettingsToggle { Checked = value, AccessibleName = title };
@@ -65,7 +68,7 @@ public sealed partial class MainWindow
         foreach (var root in store.State.Roots.ToArray())
         {
             var actions = ActionsFor((root.Paused ? "启用" : "暂停", () => { root.Paused = !root.Paused; store.SaveState(); UpdateWatchers(); Render(); }, 64),
-                ("重新关联", () => { using var folder = new FolderBrowserDialog { Description = "选择这个媒体目录的新位置" }; if (folder.ShowDialog(this) == DialogResult.OK) { store.Relink(root.Path, folder.SelectedPath); UpdateWatchers(); Render(); RequestVideoFileCheck(force: true); } }, 92),
+                ("重新关联", () => { using var folder = new FolderBrowserDialog { Description = "选择这个媒体目录的新位置" }; if (folder.ShowDialog(this) == DialogResult.OK) RelinkRoot(root, folder.SelectedPath); }, 92),
                 ("移除", () => RemoveRoot(root), 64));
             var rootStatus = Row(root.Path, root.Paused ? "已暂停" : "", actions, 236, showDetail: true);
             if (!root.Paused) RefreshRootAvailability(root.Path, rootStatus);
@@ -107,6 +110,8 @@ public sealed partial class MainWindow
         Toggle("记录播放历史", "关闭后停止记录，已有历史会保留。", store.State.RecordHistory, value => store.State.RecordHistory = value);
         Row("备份与恢复", "保存媒体库、歌单、收藏、进度和设置；不包含媒体原文件。", ActionsFor(("导出备份", ExportSettingsBackup, 108), ("恢复备份", RestoreSettingsBackup, 108)), 224);
         Row("播放记录", "仅清除播放器记录，不改变文件、歌单或收藏。", ActionsFor(("清除历史", ClearPlayHistory, 108), ("清除进度", ClearResumeProgress, 108)), 224);
+        Row("清空播放记录", "清空两个播放队列、继续听/继续看和播放历史；媒体库、歌单、收藏和观看进度保留。", Named(Action("清空…", ClearAllSessions, 120), "清空播放记录"), showDetail: true);
+        Row("清空资料库", "移除全部记录、歌单、收藏、进度和媒体目录，回到首次使用状态；会先自动备份，媒体文件不受影响。", Named(Action("清空…", ResetWholeLibrary, 120), "清空资料库"), showDetail: true);
         string cache = Path.Combine(store.DirectoryPath, "cache");
         Label? cacheDetail = null;
         async void RefreshCacheSize()
@@ -121,10 +126,12 @@ public sealed partial class MainWindow
         }
         cacheDetail = Row("缓存", "正在计算…", Action("清理缓存", ClearCache), showDetail: true);
         RefreshCacheSize();
-        Row("数据位置", store.DirectoryPath, showDetail: true);
+        Row("数据位置", store.DirectoryPath, Named(Action("打开文件夹", () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + store.DirectoryPath + "\"") { UseShellExecute = false }), 120), "打开数据文件夹"), showDetail: true);
 
         Section("关于");
         Row("HARMOVUE", $"版本 {ProductVersionLabel}", Action("关于", AboutBrand), showDetail: true);
+        Toggle("检查新版本", "开启后每天最多一次，通过 HTTPS 从 GitHub 读取最新版本号；只发送 HARMOVUE/版本号 作为 User-Agent，不发送媒体库或个人信息。默认关闭。", store.State.CheckUpdates,
+            value => { store.State.CheckUpdates = value; if (value && IsHandleCreated) BeginInvoke(() => CheckForUpdate(force: true)); }, showDetail: true);
 
         bool arranging = false;
         void Arrange()
@@ -146,7 +153,7 @@ public sealed partial class MainWindow
                 }
                 panel.AutoScrollMinSize = new Size(0, y + P(24));
             }
-            finally { panel.ResumeLayout(); panel.AutoScroll = true; panel.AutoScrollPosition = new Point(-scroll.X, -scroll.Y); arranging = false; }
+            finally { panel.ResumeLayout(); panel.AutoScroll = true; panel.AutoScrollPosition = new Point(-scroll.X, firstArrange ? restoreScroll : -scroll.Y); firstArrange = false; arranging = false; }
         }
         panel.Resize += (_, _) => Arrange(); content.Controls.Add(panel); panel.BringToFront();
         if (IsHandleCreated) BeginInvoke((Action)Arrange);
@@ -174,14 +181,21 @@ public sealed partial class MainWindow
     {
         if (!ConfirmDestructive("清除播放历史", "清除所有歌曲和视频的最近播放时间？\n\n歌单、收藏和续播进度不受影响。此操作无法撤销。", "清除")) return;
         foreach (var media in store.Media) media.LastPlayed = null;
-        store.Save(); status.Text = "播放历史已清除。";
+        _ = RunLibraryOperation("清除播放历史", () => Task.Run(store.Save), "播放历史已清除。");
     }
     void ClearResumeProgress()
     {
         if (!ConfirmDestructive("清除续播进度", "清除所有歌曲和视频的续播位置？之后会从头开始播放。\n\n观看状态、歌单和收藏不受影响。此操作无法撤销。", "清除")) return;
         foreach (var media in store.Media) media.Position = 0;
         store.State.Music.Position = store.State.Video.Position = 0;
-        store.Save(); status.Text = "续播进度已清除。";
+        _ = RunLibraryOperation("清除续播进度", () => Task.Run(store.Save), "续播进度已清除。");
+    }
+    async void RelinkRoot(Root root, string target)
+    {
+        string from = root.Path;
+        if (scan != null) { status.Text = "正在扫描，完成或取消后再重新关联。"; return; }
+        if (await RunLibraryOperation("重新关联媒体目录", () => Task.Run(() => store.Relink(from, target)), "媒体目录已重新关联。") && !shuttingDown)
+        { UpdateWatchers(); RefreshCurrentPage(); RequestVideoFileCheck(force: true); }
     }
     void RemoveRoot(Root root)
     {
@@ -214,7 +228,7 @@ public sealed partial class MainWindow
             Render();
         }
         catch (OperationCanceledException) { }
-        catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!shuttingDown) status.Text = "清理失败：" + error.Message; }
+        catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!shuttingDown) status.Text = "清理失败：" + UserMessage(error); }
         finally { cleaningRecords = false; }
     }
 
@@ -222,7 +236,8 @@ public sealed partial class MainWindow
     {
         using var dialog = new SaveFileDialog { Filter = "HARMOVUE 数据库备份|*.db", InitialDirectory = store.DirectoryPath, FileName = "HARMOVUE-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".db" };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
-        store.Backup(dialog.FileName); status.Text = "备份完成；不包含媒体原文件或缓存。";
+        string file = dialog.FileName;
+        _ = RunLibraryOperation("导出备份", () => Task.Run(() => store.Backup(file)), "备份完成；不包含媒体原文件或缓存。");
     }
     async void RestoreSettingsBackup()
     {
@@ -247,8 +262,11 @@ public sealed partial class MainWindow
             player.ApplySettings(); artwork.SetEnabled(store.State.ArtworkEnabled); volume.Value = Math.Clamp(store.State.Volume, 0, 100); UpdateWatchers(); ApplyAppearance();
             string snapshot = store.LastRestoreSnapshot is { } saved ? $"恢复前的数据已保存为 {Path.GetFileName(saved)}（数据位置文件夹内）。" : "";
             status.Text = (skippedReferences == 0 ? "恢复完成。" : $"恢复完成，已跳过 {skippedReferences} 条媒体类型不符的歌单或队列引用。") + snapshot;
+            if (RestoreHeldNetworkLocations > 0) status.Text += $"有 {RestoreHeldNetworkLocations} 个网络共享上的媒体目录已暂停，确认可访问后请在 设置 › 媒体目录 中点“启用”。";
+            messageUntil = DateTime.Now.AddSeconds(15);
+            ShowQuarantineNotice();
         }
-        catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!shuttingDown) status.Text = "恢复失败：" + error.Message; }
+        catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!shuttingDown) status.Text = "恢复失败：" + UserMessage(error); }
         finally { restoreWork = null; restoringLibrary = false; if (!shuttingDown && !IsDisposed) { main.Enabled = nav.Enabled = nowRail.Enabled = playerBar.Enabled = true; timer.Start(); RequestVideoFileCheck(force: true); } }
     }
     TextBox SettingsTextInput(string value) => new() { Text = value, BorderStyle = BorderStyle.FixedSingle, BackColor = UiTheme.Elevated, ForeColor = UiTheme.Ink, Font = Font };
@@ -303,17 +321,29 @@ public sealed partial class MainWindow
     }
     void EditShortcutPreferences()
     {
-        using var dialog = new SettingsDialog("键盘快捷键", "点击右侧输入框，再按下需要的按键或组合键。", new Size(600, 530), dpiFactor, Font);
-        var inputs = new Dictionary<string, ShortcutCapture>(); int index = 0;
-        foreach (var entry in store.State.Shortcuts)
+        using var dialog = new SettingsDialog("键盘快捷键", "点击右侧输入框，再按下需要的按键或组合键。", new Size(600, 580), dpiFactor, Font);
+        var inputs = new Dictionary<string, ShortcutCapture>();
+        var rows = new List<Control>();
+        void Populate(Dictionary<string, string> bindings)
         {
-            var input = new ShortcutCapture(Enum.TryParse<Keys>(entry.Value, out var key) ? key : Keys.None) { AccessibleName = entry.Key };
-            var label = new Label { Text = entry.Key, ForeColor = UiTheme.Ink, TextAlign = ContentAlignment.MiddleLeft, Font = Font };
-            int row = index++; dialog.Body.Controls.Add(label); dialog.Body.Controls.Add(input); inputs.Add(entry.Key, input);
-            void Arrange() { int y = (int)(row * 46 * dpiFactor); label.SetBounds(0, y, (int)(185 * dpiFactor), (int)(34 * dpiFactor)); input.SetBounds((int)(200 * dpiFactor), y, Math.Max(80, dialog.Body.Width - (int)(200 * dpiFactor)), (int)(34 * dpiFactor)); }
-            dialog.Body.Resize += (_, _) => Arrange(); Arrange();
+            foreach (var old in rows) { dialog.Body.Controls.Remove(old); old.Dispose(); }
+            rows.Clear(); inputs.Clear(); int index = 0;
+            foreach (var entry in bindings)
+            {
+                var input = new ShortcutCapture(Enum.TryParse<Keys>(entry.Value, out var key) ? key : Keys.None) { AccessibleName = entry.Key };
+                var label = new Label { Text = entry.Key, ForeColor = UiTheme.Ink, TextAlign = ContentAlignment.MiddleLeft, Font = Font };
+                int row = index++; dialog.Body.Controls.Add(label); dialog.Body.Controls.Add(input); inputs.Add(entry.Key, input); rows.Add(label); rows.Add(input);
+                void Arrange() { if (input.IsDisposed) return; int y = (int)(row * 46 * dpiFactor); label.SetBounds(0, y, (int)(185 * dpiFactor), (int)(34 * dpiFactor)); input.SetBounds((int)(200 * dpiFactor), y, Math.Max(80, dialog.Body.Width - (int)(200 * dpiFactor)), (int)(34 * dpiFactor)); }
+                dialog.Body.Resize += (_, _) => Arrange(); Arrange();
+            }
         }
-        var error = new Label { ForeColor = UiTheme.Warning, Font = Font, Dock = DockStyle.Bottom, Height = (int)(32 * dpiFactor) }; dialog.Body.Controls.Add(error);
+        Populate(store.State.Shortcuts);
+        var error = new Label { ForeColor = UiTheme.Warning, Font = Font, Dock = DockStyle.Bottom, Height = (int)(32 * dpiFactor) };
+        var reset = new UiButton { Text = "恢复默认", AccessibleName = "恢复默认快捷键", Style = UiButtonStyle.Secondary, Font = Font };
+        var resetRow = new Panel { Dock = DockStyle.Bottom, Height = (int)(44 * dpiFactor), BackColor = dialog.Body.BackColor };
+        resetRow.Controls.Add(reset); resetRow.Resize += (_, _) => reset.SetBounds(0, (int)(4 * dpiFactor), (int)(120 * dpiFactor), (int)(36 * dpiFactor));
+        reset.Click += (_, _) => { Populate(new AppState().Shortcuts); error.Text = "已恢复默认快捷键，保存后生效。"; };
+        dialog.Body.Controls.Add(error); dialog.Body.Controls.Add(resetRow);
         dialog.SaveButton.DialogResult = DialogResult.None;
         dialog.SaveButton.Click += (_, _) =>
         {

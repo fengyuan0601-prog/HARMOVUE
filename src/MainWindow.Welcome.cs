@@ -34,7 +34,7 @@ public sealed partial class MainWindow
                 target.Click += (_, _) => Try(OpenFiles);
             }
             target.DragEnter += (_, e) => { if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true) e.Effect = DragDropEffects.Copy; };
-            target.DragDrop += async (_, e) => { if (e.Data?.GetData(DataFormats.FileDrop) is string[] paths) await OpenPaths(paths); };
+            target.DragDrop += async (_, e) => { if (e.Data?.GetData(DataFormats.FileDrop) is string[] paths) await OpenDroppedPaths(paths); };
         }
         card.Controls.AddRange([heading, add, open, drop]);
         host.Controls.Add(card);

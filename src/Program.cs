@@ -107,8 +107,8 @@ static class Program
             if (args.Contains("--test-search")) { SearchTest.Run(data); return; }
             if (args.Contains("--test-ui-theme")) { UiThemeTest.Run(data); return; }
             if (args.Length == 3 && args[0] == "--test-process-spectrum") { ProcessSpectrumTest.Run(data, args[1], args[2]); return; }
-            if (args.Contains("--test-library-data")) { LibraryDataTest.Run(data); return; }
-            if (args.Contains("--test-playback-transitions")) { PlaybackTransitionTest.Run(data, args.Last()); return; }
+            if (args.Contains("--test-library-data")) { LibraryDataTest.Run(data); UiFlowTest.Run(data); return; }
+            if (args.Contains("--test-playback-transitions")) { PlaybackTransitionTest.Run(data, args.Last()); QueueEditTest.Run(data, args.Last()); return; }
             if (args.Contains("--render-pcm")) { MediaVerification.RenderPcm(data, args.Last()); return; }
             if (args.Contains("--test-subtitle-service")) { SubtitleServiceTest.Run(data, args.Last()); return; }
             if (args.Contains("--endurance-test")) { EnduranceTest.Run(data, args.Last()); return; }
