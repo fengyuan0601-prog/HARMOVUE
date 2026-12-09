@@ -53,7 +53,39 @@ class GlassCanvas : Panel
         DoubleBuffered = false;
     }
 
-    protected override void OnPaintBackground(PaintEventArgs e) => PaintSurface(this, e.Graphics, Floating);
+    protected override void OnPaintBackground(PaintEventArgs e) { PaintSurface(this, e.Graphics, Floating); PaintTints(this, e.Graphics); }
+
+    // An optional page tint (for example the cover-coloured wash of the music
+    // page) that belongs to the material: children repainting this surface
+    // through PaintParent receive it as well, so no untinted patches appear.
+    protected virtual bool HasTint => false;
+    protected virtual void PaintTint(Graphics graphics) { }
+
+    // graphics maps start's client coordinates. Paint every tinted ancestor
+    // (outermost first) in its own coordinates.
+    internal static void PaintTints(Control start, Graphics graphics)
+    {
+        List<(GlassCanvas Canvas, Point Offset)>? tinted = null;
+        Point offset = Point.Empty;
+        for (Control? control = start; control != null; control = control.Parent)
+        {
+            if (control is GlassCanvas { HasTint: true } canvas) (tinted ??= []).Add((canvas, offset));
+            if (control.Parent == null) break;
+            offset.Offset(-control.Left, -control.Top);
+        }
+        if (tinted == null) return;
+        for (int index = tinted.Count - 1; index >= 0; index--)
+        {
+            var state = graphics.Save();
+            try
+            {
+                graphics.CompositingMode = CompositingMode.SourceOver;
+                graphics.TranslateTransform(tinted[index].Offset.X, tinted[index].Offset.Y);
+                tinted[index].Canvas.PaintTint(graphics);
+            }
+            finally { graphics.Restore(state); }
+        }
+    }
     protected override void OnScroll(ScrollEventArgs e) { base.OnScroll(e); Invalidate(true); }
     protected override void OnMouseWheel(MouseEventArgs e)
     {
@@ -164,6 +196,7 @@ class GlassCanvas : Panel
                     graphics.SetClip(child.ClientRectangle, CombineMode.Intersect);
                     graphics.TranslateTransform(-x, -y);
                     PaintSurface(parent, graphics, parent is GlassCanvas canvas && canvas.Floating);
+                    PaintTints(parent, graphics);
                 }
                 finally { graphics.Restore(state); }
                 return true;
@@ -253,6 +286,7 @@ sealed class GlassLabel : Label
     protected override void OnPaint(PaintEventArgs e)
     {
         using var measurement = UiPerformance.MeasurePaint("paint_label");
+        using var scope = UiTheme.OverlayScope(this);
         var alignment = TextAlign switch
         {
             ContentAlignment.TopCenter or ContentAlignment.MiddleCenter or ContentAlignment.BottomCenter => StringAlignment.Center,
@@ -267,7 +301,7 @@ sealed class GlassLabel : Label
         };
         using var format = new StringFormat { Alignment = alignment, LineAlignment = vertical, Trimming = AutoEllipsis ? StringTrimming.EllipsisCharacter : StringTrimming.None };
         if (AutoEllipsis) format.FormatFlags |= StringFormatFlags.NoWrap;
-        using var ink = new SolidBrush(ForeColor);
+        using var ink = new SolidBrush(Enabled ? UiTheme.Resolve(ForeColor) : UiTheme.Disabled);
         e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
         e.Graphics.DrawString(Text, Font, ink, new RectangleF(Padding.Left, Padding.Top, Math.Max(1, Width - Padding.Horizontal), Math.Max(1, Height - Padding.Vertical)), format);
     }

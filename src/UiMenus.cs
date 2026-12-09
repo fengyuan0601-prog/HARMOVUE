@@ -77,9 +77,9 @@ static class UiMenus
     public static void Initialize()
     {
         // Default context menus and their drop-downs share the manager renderer.
-        // Leave the Windows renderer untouched when high contrast is active.
-        if (!SystemInformation.HighContrast)
-            ToolStripManager.Renderer = new NeutralMenuRenderer();
+        // It delegates every pass to the Windows renderer while high contrast
+        // is active, so turning contrast on or off at run time needs no swap.
+        ToolStripManager.Renderer = new NeutralMenuRenderer();
     }
 
     sealed class NeutralMenuColors : ProfessionalColorTable
@@ -119,6 +119,31 @@ static class UiMenus
 
         public NeutralMenuRenderer() : base(new NeutralMenuColors()) => RoundedEdges = false;
 
+        // Drop-downs get Windows 11 rounded corners and a DWM border in the
+        // Border role; on earlier systems the 1 px drawn border remains.
+        static readonly bool dwmCorners = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
+        protected override void Initialize(ToolStrip toolStrip)
+        {
+            base.Initialize(toolStrip);
+            if (toolStrip is not ToolStripDropDown dropDown) return;
+            float scale = dropDown.DeviceDpi / 96f;
+            dropDown.Padding = new Padding((int)(4 * scale), (int)(6 * scale), (int)(4 * scale), (int)(6 * scale));
+            if (!dwmCorners) return;
+            dropDown.HandleCreated -= Rounded; dropDown.HandleCreated += Rounded;
+            if (dropDown.IsHandleCreated) UiTheme.RoundedPopup(dropDown.Handle);
+        }
+        static void Rounded(object? sender, EventArgs e) { if (sender is Control control) UiTheme.RoundedPopup(control.Handle); }
+
+        protected override void InitializeItem(ToolStripItem item)
+        {
+            base.InitializeItem(item);
+            if (item.Owner is ToolStripDropDown && item is ToolStripMenuItem)
+            {
+                float scale = item.Owner.DeviceDpi / 96f;
+                item.Padding = new Padding(item.Padding.Left, (int)(4 * scale), item.Padding.Right, (int)(4 * scale));
+            }
+        }
+
         protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
         {
             if (SystemInformation.HighContrast) { system.DrawToolStripBackground(e); return; }
@@ -137,8 +162,12 @@ static class UiMenus
         {
             if (SystemInformation.HighContrast) { system.DrawMenuItemBackground(e); return; }
             if (!e.Item.Enabled || (!e.Item.Selected && !e.Item.Pressed)) return;
-            using var fill = new SolidBrush(NeutralMenuColors.Selection);
-            e.Graphics.FillRectangle(fill, Rectangle.Inflate(new Rectangle(Point.Empty, e.Item.Size), -2, -1));
+            float scale = (e.ToolStrip?.DeviceDpi ?? 96) / 96f;
+            var smoothing = e.Graphics.SmoothingMode;
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using var plate = UiTheme.Round(RectangleF.Inflate(new RectangleF(Point.Empty, e.Item.Size), -2 * scale, -1 * scale), UiTheme.Corner.Small * scale);
+            e.Graphics.FillPath(UiTheme.SharedBrush(NeutralMenuColors.Selection), plate);
+            e.Graphics.SmoothingMode = smoothing;
         }
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
@@ -195,7 +224,7 @@ static class UiMenus
         protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
         {
             if (SystemInformation.HighContrast) { system.DrawToolStripBorder(e); return; }
-            if (e.ToolStrip is ToolStripDropDown && e.ToolStrip.Width > 1 && e.ToolStrip.Height > 1)
+            if (e.ToolStrip is ToolStripDropDown && !dwmCorners && e.ToolStrip.Width > 1 && e.ToolStrip.Height > 1)
             {
                 using var pen = new Pen(UiTheme.Border);
                 e.Graphics.DrawRectangle(pen, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);

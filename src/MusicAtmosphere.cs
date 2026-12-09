@@ -7,7 +7,7 @@ namespace LocalMedia;
 
 sealed class MusicAtmosphere : GlassCanvas
 {
-    readonly System.Windows.Forms.Timer frames = new() { Interval = 42 };
+    readonly System.Windows.Forms.Timer frames = new() { Interval = UiTheme.Durations.Spectrum };
     readonly (float X, float Y, float Speed, float Length)[] drops;
     ProcessSpectrum? spectrum;
     Rectangle spectrumArea, rainArea;
@@ -23,7 +23,6 @@ sealed class MusicAtmosphere : GlassCanvas
 
     public MusicAtmosphere()
     {
-        DoubleBuffered = true;
         var random = new Random(2647);
         drops = Enumerable.Range(0, 84).Select(_ => (random.NextSingle(), random.NextSingle(),
             .6f + random.NextSingle(), 5 + random.NextSingle() * 14)).ToArray();
@@ -50,6 +49,7 @@ sealed class MusicAtmosphere : GlassCanvas
         if (area == rainArea) return;
         var previous = rainArea;
         rainArea = area;
+        if (HasTint) { Invalidate(true); return; }
         if (!previous.IsEmpty) Invalidate(previous);
         if (!area.IsEmpty) Invalidate(area);
     }
@@ -81,7 +81,7 @@ sealed class MusicAtmosphere : GlassCanvas
                 tone = Color.FromArgb((r / count + grey) / 2, (g / count + grey) / 2, (b / count + grey) / 2);
             }
         }
-        Invalidate();
+        Invalidate(true);
     }
 
     public void UpdateEffects(bool pure, bool playing, int rainLevel, bool showSpectrum, string? mediaId)
@@ -98,20 +98,22 @@ sealed class MusicAtmosphere : GlassCanvas
         rainLevel = Math.Clamp(rainLevel, 0, 3);
         bool changed = clean != pure || running != playing || rain != rainLevel || requestedSpectrum != showSpectrum;
         clean = pure; running = playing; rain = rainLevel; requestedSpectrum = showSpectrum;
-        if (playing && Visible && renderFailures < 3 && Environment.TickCount64 >= renderRetryAt)
+        // With system animations off the rain is drawn still and the live
+        // spectrum is not sampled; the page keeps its static atmosphere.
+        if (playing && Visible && UiMotion.Enabled && renderFailures < 3 && Environment.TickCount64 >= renderRetryAt)
         {
             if (showSpectrum && SpectrumAvailable && spectrum is null && retiringSpectrum is not { IsCompleted: false }
                 && Environment.TickCount64 >= spectrumRetryAt)
                 spectrum = new ProcessSpectrum();
             // Rain remains ambient. Limit how often its surface repaints
             // while retaining a faster cadence for spectrum-only playback.
-            int interval = rain > 0 ? 66 : 42;
+            int interval = rain > 0 ? UiTheme.Durations.Ambient : UiTheme.Durations.Spectrum;
             if (frames.Interval != interval) frames.Interval = interval;
             if ((rain > 0 || spectrum != null) && !frames.Enabled) frames.Start();
             if (rain == 0 && spectrum == null) frames.Stop();
         }
         else StopEffects();
-        if (changed) Invalidate();
+        if (changed) Invalidate(true);
     }
 
     void StopSpectrum()
@@ -124,27 +126,41 @@ sealed class MusicAtmosphere : GlassCanvas
     void StopEffects() { frames.Stop(); StopSpectrum(); }
 
     protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if (!Visible) StopEffects(); }
+    // The cover-coloured wash is part of the page material, so labels and
+    // buttons repainting their parent receive it too (no untinted patches).
+    protected override bool HasTint => !clean && !tone.IsEmpty && !UiTheme.HighContrast && ClientSize.Width > 1;
+    protected override void PaintTint(Graphics graphics)
+    {
+        // An elliptical falloff centred on the cover column: the wash fades
+        // out before every edge, so the page shows no tinted rectangle.
+        var area = new RectangleF(0, 0, ClientSize.Width, ClientSize.Height);
+        using var shape = new GraphicsPath();
+        shape.AddEllipse(area);
+        using var wash = new PathGradientBrush(shape)
+        {
+            CenterPoint = new PointF(rainArea.IsEmpty ? ClientSize.Width * .3f : rainArea.Left + rainArea.Width / 2f, ClientSize.Height * .45f),
+            CenterColor = Color.FromArgb(UiTheme.IsLight ? 46 : 56, tone),
+            SurroundColors = [Color.FromArgb(0, tone)]
+        };
+        graphics.FillRectangle(wash, new Rectangle(Point.Empty, ClientSize));
+    }
     protected override void OnPaintBackground(PaintEventArgs e)
     {
         base.OnPaintBackground(e);
-        if (ClientSize.Width < 2 || ClientSize.Height < 2) return;
-        if (!clean && !tone.IsEmpty)
-        {
-            using var wash = new LinearGradientBrush(ClientRectangle, Color.FromArgb(49, tone), Color.FromArgb(0, tone), LinearGradientMode.Horizontal);
-            e.Graphics.FillRectangle(wash, e.ClipRectangle);
-        }
+        if (ClientSize.Width < 2 || ClientSize.Height < 2 || UiTheme.HighContrast) return;
         if (!running || renderFailures >= 3 || Environment.TickCount64 < renderRetryAt) return;
         try
         {
             if (rain > 0 && e.ClipRectangle.IntersectsWith(rainArea))
             {
-                using var streak = new Pen(Color.FromArgb(23 + rain * 3, UiTheme.Ink));
+                float s = DeviceDpi / 96f;
+                using var streak = new Pen(Color.FromArgb(23 + rain * 3, UiTheme.Ink), Math.Max(1, s));
                 for (int i = 0; i < rain * 28; i++)
                 {
                     var drop = drops[i];
-                    float x = rainArea.Left + 2 + drop.X * Math.Max(0, rainArea.Width - 2);
+                    float x = rainArea.Left + 2 * s + drop.X * Math.Max(0, rainArea.Width - 2 * s);
                     float y = rainArea.Top + (drop.Y + phase * drop.Speed) % 1f * rainArea.Height;
-                    e.Graphics.DrawLine(streak, x, y, x - 1.5f, Math.Min(y + drop.Length, rainArea.Bottom - 1));
+                    e.Graphics.DrawLine(streak, x, y, x - 1.5f * s, Math.Min(y + drop.Length * s, rainArea.Bottom - 1));
                 }
             }
             if (spectrum is { } source && spectrumArea.Width > 0 && spectrumArea.Height > 0)

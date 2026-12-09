@@ -105,6 +105,7 @@ static class Program
             ApplicationConfiguration.Initialize();
             Diagnostics.TraceUi(data, "WinForms ready");
             if (args.Contains("--test-search")) { SearchTest.Run(data); return; }
+            if (args.Contains("--test-ui-theme")) { UiThemeTest.Run(data); return; }
             if (args.Length == 3 && args[0] == "--test-process-spectrum") { ProcessSpectrumTest.Run(data, args[1], args[2]); return; }
             if (args.Contains("--test-library-data")) { LibraryDataTest.Run(data); return; }
             if (args.Contains("--test-playback-transitions")) { PlaybackTransitionTest.Run(data, args.Last()); return; }

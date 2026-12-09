@@ -20,7 +20,7 @@ public sealed partial class MainWindow
         var cover = new CoverPictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = UiTheme.Elevated };
         cover.Paint += (_, e) => { if (cover.Image == null) UiTheme.Glyph(e.Graphics, UiTheme.Music, cover.ClientRectangle, UiTheme.Muted, 44); };
         cover.Disposed += (_, _) => { cover.Image?.Dispose(); cover.ContextMenuStrip?.Dispose(); };
-        var title = Caption(media.Title, 21, bold: true);
+        var title = Caption(media.Title, UiTheme.TypeScale.Heading, bold: true);
         var artist = Caption(media.Artist, 11, UiTheme.Muted);
         updateImmersiveTrack = next =>
         {
@@ -42,7 +42,7 @@ public sealed partial class MainWindow
         {
             if (ReferenceEquals(musicAtmosphere, host)) { updateImmersiveTrack = null; layoutImmersiveMusic = null; }
         };
-        var lyrics = new ImmersiveLyrics { Font = OwnedFont(13), BackColor = UiTheme.Surface };
+        var lyrics = new ImmersiveLyrics { Font = OwnedFont(UiTheme.TypeScale.Lyric) };
         immersiveLyrics = lyrics;
         var follow = (UiButton)Button("回到当前", lyrics.Follow, 90, 32);
         follow.Style = UiButtonStyle.Quiet;

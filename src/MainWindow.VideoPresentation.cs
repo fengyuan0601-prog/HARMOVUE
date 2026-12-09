@@ -1,19 +1,55 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 HARMOVUE contributors
 
+using System.Runtime.InteropServices;
+
 namespace LocalMedia;
 
 public sealed partial class MainWindow
 {
     bool immersiveVideo, videoControlsVisible, miniActive, changingVideoPresentation;
-    Rectangle presentationBounds, videoFullscreenBounds;
+    Rectangle videoFullscreenBounds;
     FormBorderStyle presentationBorder;
-    FormWindowState presentationWindowState;
+    FormWindowState videoFullscreenState;
     VideoControlSurface? videoOverlayTop, videoOverlayBottom;
     Label? videoOverlayTitle;
     DateTime videoInteraction;
     ContextMenuStrip? videoOptions;
 
+    [DllImport("user32.dll")] static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] static extern bool ReleaseCapture();
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")] static extern nint SendWindowMessage(nint window, int message, nint wParam, nint lParam);
+
+    // Windowed video keeps a real resizable frame (snap, Win+arrows, Windows
+    // 11 corners and shadow) and only removes the caption: WM_NCCALCSIZE
+    // returns the default client area with its top restored. MainWindow.WndProc
+    // forwards every message here first.
+    bool HandleVideoFrameMessage(ref Message m)
+    {
+        const int WM_NCCALCSIZE = 0x0083;
+        if (m.Msg != WM_NCCALCSIZE || m.WParam == 0 || !immersiveVideo || FormBorderStyle != FormBorderStyle.Sizable) return false;
+        int left = Marshal.ReadInt32(m.LParam, 0), top = Marshal.ReadInt32(m.LParam, 4);
+        DefWndProc(ref m);
+        // A maximized window extends past the monitor by its frame; keep the
+        // same inset at the top as at the sides so nothing is cut off.
+        int inset = WindowState == FormWindowState.Maximized ? Math.Max(0, Marshal.ReadInt32(m.LParam, 0) - left) : 0;
+        Marshal.WriteInt32(m.LParam, 4, top + inset);
+        m.Result = 0;
+        return true;
+    }
+    void RefreshWindowFrame()
+    {
+        if (IsHandleCreated) SetWindowPos(Handle, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
+    }
+    // Native move loop from the video top bar: Aero Snap and double-click to
+    // maximize behave exactly as on a caption.
+    void DragVideoWindow(MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left || !immersiveVideo || full || !IsHandleCreated) return;
+        ReleaseCapture();
+        SendWindowMessage(Handle, 0x00A1, 2, 0); // WM_NCLBUTTONDOWN, HTCAPTION
+        videoInteraction = DateTime.UtcNow;
+    }
     void SyncVideoPresentation()
     {
         if (changingVideoPresentation) return;
@@ -31,9 +67,6 @@ public sealed partial class MainWindow
         using var measurement = UiPerformance.Measure("video_enter_chrome");
         if (Diagnostics.PlaybackTraceEnabled)
             Diagnostics.TracePlayback("video presentation begin", player.Current.Id, detail: video.IsHandleCreated ? video.Handle.ToInt64().ToString("X") : "none");
-        presentationWindowState = WindowState;
-        presentationBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
-        var pictureBounds = WindowState == FormWindowState.Maximized ? Screen.FromControl(this).WorkingArea : Bounds;
         presentationBorder = FormBorderStyle;
         changingVideoPresentation = true;
         SuspendLayout();
@@ -45,9 +78,10 @@ public sealed partial class MainWindow
             if (stage.Parent != null) stage.Parent.Controls.Remove(stage);
             main.Visible = nav.Visible = nowRail.Visible = false;
             Controls.Add(stage); stage.Dock = DockStyle.Fill; stage.Visible = true; stage.BringToFront();
-            WindowState = FormWindowState.Normal;
-            FormBorderStyle = FormBorderStyle.None;
-            Bounds = pictureBounds;
+            // The window keeps its place, size and maximized state; only the
+            // caption goes away (HandleVideoFrameMessage).
+            if (FormBorderStyle != FormBorderStyle.Sizable) FormBorderStyle = FormBorderStyle.Sizable;
+            RefreshWindowFrame();
             BuildVideoOverlay();
             RefreshVideoControlTint();
             if (playerBar.Parent != null) playerBar.Parent.Controls.Remove(playerBar);
@@ -74,6 +108,9 @@ public sealed partial class MainWindow
         SuspendLayout();
         try
         {
+            bool wasFullscreen = full;
+            // Restoring the caption must not grow the window by its height.
+            var windowBounds = Bounds;
             immersiveVideo = false; full = false;
             videoOptions?.Close();
             if (videoOverlayTop != null) videoOverlayTop.Visible = false;
@@ -91,9 +128,15 @@ public sealed partial class MainWindow
             // Keep the browse HWNDs hidden until the frame and final geometry
             // are restored. The playback HWND is retained, never redrawn here.
             FormBorderStyle = presentationBorder;
-            WindowState = FormWindowState.Normal;
-            Bounds = presentationBounds;
-            WindowState = presentationWindowState;
+            RefreshWindowFrame();
+            if (wasFullscreen)
+            {
+                // Video fullscreen returns to the window it started from.
+                WindowState = FormWindowState.Normal;
+                Bounds = UiTheme.ClampToWorkArea(videoFullscreenBounds);
+                WindowState = videoFullscreenState == FormWindowState.Maximized ? FormWindowState.Maximized : FormWindowState.Normal;
+            }
+            else if (WindowState == FormWindowState.Normal) Bounds = UiTheme.ClampToWorkArea(windowBounds);
             UiTheme.WindowChrome(this);
         }
         finally
@@ -121,28 +164,43 @@ public sealed partial class MainWindow
     void BuildVideoOverlay()
     {
         if (videoOverlayTop != null) return;
-        int P(float value) => (int)(value * dpiFactor);
         videoOverlayTop = new VideoControlSurface { AccessibleName = "视频导航与全屏控制" };
         videoOverlayBottom = new VideoControlSurface { AccessibleName = "视频播放控制" };
-        var back = (UiButton)Button("返回媒体库", () => Navigate("视频库"), 136, 38); back.Glyph = "\uE72B"; back.Style = UiButtonStyle.Quiet;
-        var subtitles = (UiButton)Button("字幕", () => ChooseTrack("sub", "sid"), 68, 38); subtitles.Style = UiButtonStyle.Quiet;
-        var audio = (UiButton)Button("音轨", () => ChooseTrack("audio", "aid"), 68, 38); audio.Style = UiButtonStyle.Quiet;
-        var more = (UiButton)Button("更多", () => { }, 68, 38); more.Style = UiButtonStyle.Quiet;
+        var bodyFont = OwnedFont(UiTheme.TypeScale.Body);
+        var back = (UiButton)Button("返回媒体库", () => Navigate("视频库"), 140, 40); back.Glyph = "\uE72B"; back.Style = UiButtonStyle.Quiet; back.Font = bodyFont;
+        var subtitles = (UiButton)Button("字幕", () => ChooseTrack("sub", "sid"), 76, 40); subtitles.Glyph = "\uE7F0"; subtitles.Style = UiButtonStyle.Quiet; subtitles.Font = bodyFont;
+        var audio = (UiButton)Button("音轨", () => ChooseTrack("audio", "aid"), 76, 40); audio.Glyph = "\uE8D6"; audio.Style = UiButtonStyle.Quiet; audio.Font = bodyFont;
+        var more = (UiButton)Button("更多", () => { }, 76, 40); more.Glyph = UiTheme.More; more.Style = UiButtonStyle.Quiet; more.Font = bodyFont;
+        subtitles.AccessibleName = "字幕轨道"; audio.AccessibleName = "音轨"; more.AccessibleName = "更多视频选项";
         more.Click += (_, _) => ShowVideoOptions(more);
         var fullscreen = IconButton("全屏 / 退出全屏 · F11", UiTheme.Fullscreen, ToggleVideoFullscreen);
         var close = IconButton("关闭播放器", "\uE8BB", Close);
-        videoOverlayTitle = Caption(player.Current?.Title ?? "视频", 11, bold: true);
+        // Same face and size as the back button so both baselines align.
+        videoOverlayTitle = Caption(player.Current?.Title ?? "视频", UiTheme.TypeScale.Body, bold: true);
+        videoOverlayTitle.TextAlign = ContentAlignment.MiddleLeft;
         videoOverlayTop.Controls.AddRange([back, videoOverlayTitle, subtitles, audio, more, fullscreen, close]);
         void Arrange()
         {
-            int width = videoOverlayTop.Width;
+            int P(float value) => (int)Math.Round(value * dpiFactor);
+            int width = videoOverlayTop.Width, height = videoOverlayTop.Height;
             if (width <= 0) return;
-            back.SetBounds(P(16), P(12), P(136), P(38));
-            close.SetBounds(width - P(54), P(12), P(38), P(38)); fullscreen.SetBounds(width - P(100), P(12), P(38), P(38));
-            more.SetBounds(width - P(176), P(12), P(68), P(38)); audio.SetBounds(width - P(248), P(12), P(68), P(38)); subtitles.SetBounds(width - P(320), P(12), P(68), P(38));
-            videoOverlayTitle.SetBounds(P(168), P(12), Math.Max(P(30), width - P(500)), P(38));
+            int row = P(40), top = (height - row) / 2, edge = P(12);
+            back.SetBounds(edge, top, P(140), row);
+            close.SetBounds(width - edge - row, top, row, row);
+            fullscreen.SetBounds(close.Left - P(4) - row, top, row, row);
+            bool labelled = width >= P(720);
+            int action = labelled ? P(100) : row;
+            foreach (var button in new[] { subtitles, audio, more }) { button.IconOnly = !labelled; button.Width = action; }
+            more.SetBounds(fullscreen.Left - P(12) - action, top, action, row);
+            audio.SetBounds(more.Left - P(4) - action, top, action, row);
+            subtitles.SetBounds(audio.Left - P(4) - action, top, action, row);
+            int titleLeft = back.Right + P(16);
+            videoOverlayTitle.SetBounds(titleLeft, top, Math.Max(P(30), subtitles.Left - P(16) - titleLeft), row);
         }
         videoOverlayTop.Resize += (_, _) => Arrange();
+        // Dragging the bar (outside its buttons) moves the window.
+        videoOverlayTop.MouseDown += (_, e) => DragVideoWindow(e);
+        videoOverlayTitle.MouseDown += (_, e) => DragVideoWindow(e);
         stage.Controls.Add(videoOverlayTop); stage.Controls.Add(videoOverlayBottom);
         stage.Resize += (_, _) => LayoutVideoOverlay();
         void Observe(Control control)
@@ -152,6 +210,7 @@ public sealed partial class MainWindow
             foreach (Control child in control.Controls) Observe(child);
         }
         Observe(videoOverlayTop); Observe(playerBar);
+        seek.ValueText ??= value => player.CurrentDuration > 0 ? $"{Time(value * player.CurrentDuration / Math.Max(1, seek.Maximum))} / {Time(player.CurrentDuration)}" : "00:00";
     }
     void LayoutVideoOverlay()
     {
@@ -160,11 +219,46 @@ public sealed partial class MainWindow
         int margin = P(16);
         int width = Math.Max(1, Math.Min(P(1440), stage.Width - margin * 2));
         int left = (stage.Width - width) / 2;
-        int bottomHeight = P(94);
-        videoOverlayTop.SetBounds(left, margin, width, P(62));
+        int bottomHeight = P(100);
+        videoOverlayTop.SetBounds(left, margin, width, P(64));
         videoOverlayBottom.SetBounds(left, Math.Max(0, stage.Height - bottomHeight - margin), width, bottomHeight);
         videoOverlayTop.BringToFront(); videoOverlayBottom.BringToFront(); LayoutPlayerBar();
         if (videoControlsVisible) ApplyVideoSubtitlePosition();
+    }
+    // The bottom control bar over video. Row one: artwork and title on the
+    // left, transport centred, volume and queue on the right. Row two: the
+    // timeline spans the body of the bar with the clock at its end.
+    // LayoutPlayerBar (MainWindow.Chrome.cs) delegates here while video is
+    // presented.
+    void LayoutVideoTransport()
+    {
+        float s = dpiReady ? dpiFactor : 1; int w = playerBar.ClientSize.Width;
+        int P(float value) => (int)Math.Round(value * s);
+        transportMore.Visible = lyricsShortcut.Visible = footerOutput.Visible = false;
+        bool compact = w < P(860), narrow = w < P(600);
+        int edge = P(20), center = w / 2, rowTop = P(10), rowHeight = P(48);
+        int cover = P(44);
+        footerCover.SetBounds(edge, rowTop + (rowHeight - cover) / 2, cover, cover);
+        int playSize = P(48), button = P(36), gap = P(10);
+        transportPlay.SetBounds(center - playSize / 2, rowTop, playSize, playSize);
+        transportPrevious.SetBounds(transportPlay.Left - gap - button, rowTop + (rowHeight - button) / 2, button, button);
+        transportNext.SetBounds(transportPlay.Right + gap, rowTop + (rowHeight - button) / 2, button, button);
+        shuffleButton.Visible = repeatButton.Visible = !compact;
+        shuffleButton.SetBounds(transportPrevious.Left - P(6) - button, transportPrevious.Top, button, button);
+        repeatButton.SetBounds(transportNext.Right + P(6), transportNext.Top, button, button);
+        queueShortcut.SetBounds(w - edge - button, rowTop + (rowHeight - button) / 2, button, button);
+        volume.Visible = !narrow;
+        int volumeWidth = P(compact ? 84 : 112);
+        volume.SetBounds(queueShortcut.Left - P(12) - volumeWidth, rowTop + (rowHeight - P(24)) / 2, volumeWidth, P(24));
+        volumeShortcut.SetBounds((narrow ? queueShortcut.Left - P(8) : volume.Left - P(4)) - button, queueShortcut.Top, button, button);
+        int textLeft = footerCover.Right + P(12);
+        int textRight = (compact ? transportPrevious.Left : shuffleButton.Left) - P(16);
+        int titleWidth = Math.Max(0, textRight - textLeft);
+        now.Visible = footerSubtitle.Visible = titleWidth >= P(48);
+        now.SetBounds(textLeft, rowTop + P(3), titleWidth, P(22)); footerSubtitle.SetBounds(textLeft, rowTop + P(25), titleWidth, P(19));
+        int clockWidth = P(112), timelineTop = rowTop + rowHeight + P(8);
+        clock.SetBounds(w - edge - clockWidth, timelineTop, clockWidth, P(24));
+        seek.SetBounds(edge - P(8), timelineTop, Math.Max(P(60), clock.Left - P(8) - (edge - P(8))), P(24));
     }
     void ToggleVideoControls()
     {
@@ -209,8 +303,24 @@ public sealed partial class MainWindow
     {
         if (!immersiveVideo) EnterVideoPresentation();
         if (!immersiveVideo) return;
-        if (!full) { videoFullscreenBounds = Bounds; WindowState = FormWindowState.Normal; Bounds = Screen.FromControl(this).Bounds; full = true; }
-        else { WindowState = FormWindowState.Normal; Bounds = videoFullscreenBounds; full = false; }
+        if (!full)
+        {
+            videoFullscreenState = WindowState;
+            videoFullscreenBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            var screen = Screen.FromControl(this).Bounds;
+            full = true;
+            WindowState = FormWindowState.Normal;
+            FormBorderStyle = FormBorderStyle.None;
+            Bounds = screen;
+        }
+        else
+        {
+            full = false;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            RefreshWindowFrame();
+            Bounds = UiTheme.ClampToWorkArea(videoFullscreenBounds);
+            if (videoFullscreenState == FormWindowState.Maximized) WindowState = FormWindowState.Maximized;
+        }
         SetVideoControls(videoControlsVisible);
     }
     void ShowVideoOptions(Control anchor)
@@ -240,7 +350,7 @@ public sealed partial class MainWindow
         Add("画面比例…", () => { var ratio = Prompt("输入比例：-1 自动、16:9、4:3", "-1"); if (ratio != null) player.Engine.Set("video-aspect-override", ratio); });
         Add("定时停止…", SetStopTimer); Add("保存截图…", Screenshot); Add("媒体详情…", () => { using var detailsMenu = Menu(media); detailsMenu.Items.Cast<ToolStripItem>().First(x => x.Text == "音视频详情").PerformClick(); });
         menu.Items.Add(new ToolStripSeparator());
-        Add("迷你窗口", () => { ExitVideoPresentation(); MiniWindow(); }); Add("返回视频库", () => Navigate("视频库"));
+        Add("迷你播放器", () => { ExitVideoPresentation(); MiniWindow(); }); Add("返回视频库", () => Navigate("视频库"));
         menu.Closed += (_, _) => videoInteraction = DateTime.UtcNow;
         menu.Show(anchor, new Point(0, anchor.Height));
     }

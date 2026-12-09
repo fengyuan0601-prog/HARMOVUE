@@ -86,9 +86,9 @@ sealed class LibraryDropSurface : GlassCanvas
     {
         base.OnPaint(e);
         if (!Focused || !ShowFocusCues) return;
-        using var path = UiTheme.Round(new RectangleF(2, 2, Width - 4, Height - 4), CornerRadius * DeviceDpi / 96f);
-        using var pen = new Pen(UiTheme.Ink, DeviceDpi / 96f);
-        e.Graphics.DrawPath(pen, path);
+        float scale = DeviceDpi / 96f, inset = UiTheme.FocusInset(scale);
+        e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        UiTheme.FocusRing(e.Graphics, RectangleF.Inflate(new RectangleF(0, 0, Width, Height), -inset, -inset), Math.Max(0, CornerRadius * scale - inset), scale);
     }
 }
 

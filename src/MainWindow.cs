@@ -1486,7 +1486,10 @@ public sealed partial class MainWindow : Form
 
     protected override void WndProc(ref Message m)
     {
+        if (HandleVideoFrameMessage(ref m)) return;
         if (m.Msg == 0x001A) { ResetVideoCoverFeedback(); RefreshVideoControlTint(); }
+        // High contrast switched on/off or its colours changed: rebuild the palette.
+        if (m.Msg is 0x001A or 0x0015 && IsHandleCreated && UiTheme.SystemAppearanceChanged) BeginInvoke(ApplyAppearance);
         if (UiAccessibility.Exiting && m.Msg == 0x003D) { m.Result = 0; return; }
         if (m.Msg == 0x0319 && player != null && integration == null)
         {
