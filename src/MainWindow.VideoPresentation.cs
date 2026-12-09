@@ -109,6 +109,8 @@ public sealed partial class MainWindow
         try
         {
             bool wasFullscreen = full;
+            // Restoring the caption must not grow the window by its height.
+            var windowBounds = Bounds;
             immersiveVideo = false; full = false;
             videoOptions?.Close();
             if (videoOverlayTop != null) videoOverlayTop.Visible = false;
@@ -134,7 +136,7 @@ public sealed partial class MainWindow
                 Bounds = UiTheme.ClampToWorkArea(videoFullscreenBounds);
                 WindowState = videoFullscreenState == FormWindowState.Maximized ? FormWindowState.Maximized : FormWindowState.Normal;
             }
-            else if (WindowState == FormWindowState.Normal) Bounds = UiTheme.ClampToWorkArea(Bounds);
+            else if (WindowState == FormWindowState.Normal) Bounds = UiTheme.ClampToWorkArea(windowBounds);
             UiTheme.WindowChrome(this);
         }
         finally

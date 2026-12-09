@@ -222,6 +222,8 @@ public sealed partial class MainWindow
         panel.Controls.AddRange([title, clockLabel, previous, play, next, back, progress]);
         // The playback surface moves here unchanged and goes back on close.
         stage.Controls.Remove(video);
+        var videoDock = video.Dock;
+        video.Dock = DockStyle.None;
         panel.Controls.Add(video);
         void LayoutShell()
         {
@@ -255,7 +257,7 @@ public sealed partial class MainWindow
             progress.Enabled = duration > 0;
             if (!seeking && duration > 0) progress.Value = Math.Clamp((int)(player.Position * 10000 / duration), 0, 10000);
         };
-        mini.FormClosing += (_, _) => { panel.Controls.Remove(video); stage.Controls.Add(video); };
+        mini.FormClosing += (_, _) => { panel.Controls.Remove(video); video.Dock = videoDock; stage.Controls.Add(video); };
         mini.FormClosed += (_, _) => { refresh.Dispose(); miniActive = false; Show(); Activate(); SyncVideoPresentation(); };
         mini.Controls.Add(panel);
         PlaceDesktopWindow(mini, null);
