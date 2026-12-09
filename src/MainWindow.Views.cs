@@ -102,6 +102,7 @@ public sealed partial class MainWindow
     }
     void CheckCardAvailability(Label detail, Media media)
     {
+        if (HeldOffline(media)) { detail.Text = "文件离线"; return; }
         var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
         detail.Disposed += (_, _) => cancellation.Cancel();

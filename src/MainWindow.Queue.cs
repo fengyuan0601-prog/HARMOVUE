@@ -108,7 +108,7 @@ public sealed partial class MainWindow
     UiButton? queueRemove, queueUp, queueDown, queueClear;
     UiButton QueueAction(string text, string glyph, Action action, string tip)
     {
-        var button = (UiButton)Button(text, action, text.Length > 2 ? 112 : 84, 38);
+        var button = (UiButton)Button(text, action, text.Length > 2 ? 140 : 104, 38);
         button.Style = UiButtonStyle.Secondary; button.Glyph = glyph; button.Font = OwnedFont(9.5f);
         tips.SetToolTip(button, tip); button.AccessibleDescription = tip;
         return button;

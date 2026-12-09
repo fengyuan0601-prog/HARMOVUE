@@ -9,8 +9,9 @@ namespace LocalMedia;
 sealed record OpenRequest(string[] Media, string[] Cues, string[] Playlists, string[] Folders, int Unsupported, int Missing)
 {
     static readonly HashSet<string> playlistExtensions = new([".m3u", ".m3u8"], StringComparer.OrdinalIgnoreCase);
-    // Scanner.IsMediaPath is the shared extension list. Track b may replace
-    // this with a Scanner helper that also covers playlists and CUE sheets.
+    // Scanner.IsMediaPath is the shared extension list.
+    // MERGE (track b): replace these three checks with Scanner.Classify(path)
+    // (None/Media/Cue/Playlist), Scanner.IsOpenablePath and Scanner.IsPlaylistPath.
     internal static bool IsMedia(string path) => Scanner.IsMediaPath(path);
     internal static bool IsCue(string path) => Path.GetExtension(path).Equals(".cue", StringComparison.OrdinalIgnoreCase);
     internal static bool IsPlaylist(string path) => playlistExtensions.Contains(Path.GetExtension(path));

@@ -73,11 +73,11 @@ public sealed partial class MainWindow
     Task<Bitmap?> LoadShelfCover(VirtualMediaShelf shelf, VirtualShelfItem item, Media media, CancellationToken cancel)
     {
         var source = MakeCoverSource(media);
-        string cue = media.Cue; bool missing = media.CueTrackMissing;
+        string cue = media.Cue; bool missing = media.CueTrackMissing; bool held = HeldOffline(media);
         return Task.Run(async () =>
         {
             cancel.ThrowIfCancellationRequested();
-            bool online = !missing && File.Exists(source.Path) && (cue.Length == 0 || File.Exists(cue));
+            bool online = !missing && !held && File.Exists(source.Path) && (cue.Length == 0 || File.Exists(cue));
             if (!cancel.IsCancellationRequested && !shelf.IsDisposed && shelf.IsHandleCreated)
                 try { shelf.BeginInvoke((Action)(() => { if (!shelf.IsDisposed && !cancel.IsCancellationRequested) shelf.UpdateDetail(item.Id, online ? item.Detail : "文件离线"); })); } catch (InvalidOperationException) { }
             return await ReadCover(source, cancel).ConfigureAwait(false);

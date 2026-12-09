@@ -209,9 +209,12 @@ public sealed partial class MainWindow
         if (pill.Text == text) return;
         pill.Text = text;
         pill.AccessibleDescription = prefix + "：" + value;
-        float scale = dpiReady ? dpiFactor : 1;
-        int width = TextRenderer.MeasureText(text, pill.Font).Width + (int)(32 * scale);
-        pill.Width = Math.Clamp(width, (int)(96 * scale), (int)(260 * scale));
+        // Text is measured in device pixels; a pill not yet DPI-scaled is
+        // still in logical units and is scaled with its toolbar later.
+        float device = DeviceDpi / 96f;
+        float logical = TextRenderer.MeasureText(text, pill.Font).Width / device + 36;
+        float scale = dpiReady && dpiScaled.Contains(pill) ? dpiFactor : 1;
+        pill.Width = (int)(Math.Clamp(logical, 96, 260) * scale);
         tips.SetToolTip(pill, pill.AccessibleDescription);
     }
     // "目录：E:\媒体\电影" shows as "电影"; "分类：课程" as "课程".

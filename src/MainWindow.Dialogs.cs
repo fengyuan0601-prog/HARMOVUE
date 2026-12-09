@@ -342,6 +342,8 @@ public sealed partial class MainWindow
         return new(pending, lists, offline, skipped);
     }
 
+    // MERGE (track b): PreparePlaylist duplicates PlaylistFiles parsing without
+    // mutating the store; switch to PlaylistFiles.ImportAsync once merged.
     async Task ImportPlaylistFile(string file)
     {
         PreparedPlaylist? prepared = null;

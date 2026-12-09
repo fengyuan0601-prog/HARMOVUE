@@ -126,6 +126,7 @@ public sealed partial class MainWindow : Form
         Shown += (_, _) => { if (WindowState == FormWindowState.Normal && !placementRestored) { var area = Screen.FromControl(this).WorkingArea; Location = new Point(area.Left + Math.Max(0, (area.Width - Width) / 2), area.Top + Math.Max(0, (area.Height - Height) / 2)); } SyncVideoPresentation(); };
         Shown += (_, _) => BeginInvoke((Action)(() => RequestVideoFileCheck(force: true)));
         Shown += async (_, _) => { await Task.Delay(TimeSpan.FromSeconds(12)); CheckForUpdate(); };
+        Shown += (_, _) => ShowQuarantineNotice();
         string? lastChangedId = null;
         player.Changed += () => {
             now.Text = player.Current == null ? "尚未播放" : player.Current.Title + "\n" + player.Current.Artist;
@@ -704,7 +705,7 @@ public sealed partial class MainWindow : Form
         libraryGrid = grid; libraryAvailability = availability;
         ThemeGrid(grid, availability);
 
-        grid.CellValueNeeded += (_, e) => { if (e.RowIndex >= visible.Count) return; var m = visible[e.RowIndex]; bool? file = e.ColumnIndex == 4 ? availability.Get(m.Path, e.RowIndex) : null, cue = e.ColumnIndex != 4 ? null : m.Cue.Length == 0 ? true : availability.Get(m.Cue, e.RowIndex); e.Value = e.ColumnIndex switch { 0 => (m.Favorite ? "♥  " : "") + m.Title, 1 => m.Kind == "music" ? m.Artist : m.Category, 2 => m.Kind == "music" ? m.Album : Path.GetFileName(m.Folder), 3 => DurationText(m.Duration), _ => m.CueTrackMissing ? "CUE 曲目已变更" : !m.InLibrary ? "文件已缺失" : file == false || cue == false ? "文件离线" : file != true || cue != true ? "检查中…" : m.Kind == "video" ? VideoStatusText(m, m.Id == videoListPlayingId) : m.FormatNote.Contains("混合") ? "混合流（有损播放）" : m.Cue != "" ? "CUE · " + m.Track : "音乐" }; };
+        grid.CellValueNeeded += (_, e) => { if (e.RowIndex >= visible.Count) return; var m = visible[e.RowIndex]; bool held = HeldOffline(m); bool? file = e.ColumnIndex == 4 && !held ? availability.Get(m.Path, e.RowIndex) : null, cue = e.ColumnIndex != 4 || held ? null : m.Cue.Length == 0 ? true : availability.Get(m.Cue, e.RowIndex); e.Value = e.ColumnIndex switch { 0 => (m.Favorite ? "♥  " : "") + m.Title, 1 => m.Kind == "music" ? m.Artist : m.Category, 2 => m.Kind == "music" ? m.Album : Path.GetFileName(m.Folder), 3 => DurationText(m.Duration), _ => m.CueTrackMissing ? "CUE 曲目已变更" : !m.InLibrary ? "文件已缺失" : HeldOffline(m) || file == false || cue == false ? "文件离线" : file != true || cue != true ? "检查中…" : m.Kind == "video" ? VideoStatusText(m, m.Id == videoListPlayingId) : m.FormatNote.Contains("混合") ? "混合流（有损播放）" : m.Cue != "" ? "CUE · " + m.Track : "音乐" }; };
         grid.Scroll += (_, e) => { if (e.ScrollOrientation == ScrollOrientation.VerticalScroll && videoDetails != null) CloseVideoDetails(false); };
         grid.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) Play(visible[e.RowIndex]); };
         grid.CellMouseDown += (_, e) => { if (e.RowIndex >= 0 && e.Button == MouseButtons.Right) { grid.CurrentCell = grid.Rows[e.RowIndex].Cells[0]; var menu = Menu(visible[e.RowIndex]); UiMenus.DisposeAfterClose(menu, this); menu.Show(Cursor.Position); } };
@@ -771,6 +772,8 @@ public sealed partial class MainWindow : Form
     {
         if (selectedIndex < 0 || selectedIndex >= source.Count || source[selectedIndex] is not { } selected)
             throw new FileNotFoundException("此项记录已失联，请重新添加对应文件。");
+        if (HeldOffline(selected))
+            throw new FileNotFoundException("这个文件位于已暂停的网络位置。请在 设置 › 媒体目录 中启用后再播放。");
         if (selected.Kind == "video") RequestGpuWarmup();
         int request = ++playbackRequest;
         int navigationAtRequest = navigationVersion;
@@ -880,7 +883,7 @@ public sealed partial class MainWindow : Form
         if (m.CoverPath.Length > 0) Item("使用自动封面", () => { m.CoverPath = ""; store.SaveMetadata(m); footerMediaId = null; Render(); UpdatePlayerChrome(); });
         if (ArtworkQuery.From(m) is { } artworkQuery && artwork.Credit(artworkQuery) is { } credit) Item("在线封面来源", () => ShowArtworkCredit(credit));
         Item("详情", () => { if (page == "视频库" && m.Kind == "video") { ShowVideoDetails(m); return; } ShowMediaDetails(m); });
-        Item("重新定位文件…", () => { using var f = new OpenFileDialog { Title = "为“" + m.Title + "”选择新位置" }; if (f.ShowDialog() == DialogResult.OK) { store.RelinkFile(m, f.FileName); RefreshCurrentPage(); if (m.Kind == "video") RequestVideoFileCheck(force: true); } });
+        Item("重新定位文件…", () => { using var f = new OpenFileDialog { Title = "为“" + m.Title + "”选择新位置" }; if (f.ShowDialog() == DialogResult.OK) { /* MERGE (track b): RelinkFile returns List<VideoRelink>; pass it to player.ApplyVideoRelinks. */ store.RelinkFile(m, f.FileName); RefreshCurrentPage(); if (m.Kind == "video") RequestVideoFileCheck(force: true); } });
         return menu;
     }
     void Lists() => BuildCollectionsPage();
@@ -1286,7 +1289,7 @@ public sealed partial class MainWindow : Form
             }
             if (image == null && source.Kind == "video")
             {
-                string cache = Path.Combine(source.CacheDirectory, source.Id + ".jpg");
+                string cache = Path.Combine(source.CacheDirectory, source.Id + ".jpg"); // MERGE (track b): MediaCache.EntryPath(source.CacheDirectory, source.Id, ".jpg")
                 image = TryCoverFile(cache);
                 if (image == null && File.Exists(source.Path))
                 {
