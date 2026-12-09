@@ -123,6 +123,9 @@ static class UiTheme
         control.Invalidate();
     }
     public static string IconFamily => IconFont.Family;
+    // Point sizes are converted at the system DPI. When the main window sits
+    // on a screen with another scale, fonts are multiplied by this ratio.
+    public static float FontScale { get; set; } = 1;
     static class IconFont
     {
         internal static readonly string Family = FontFamily.Families.Any(f => f.Name == "Segoe Fluent Icons")
@@ -143,7 +146,7 @@ static class UiTheme
     }
     public static void Glyph(Graphics graphics, string glyph, Rectangle bounds, Color color, float points = 13)
     {
-        using var font = new Font(IconFamily, points, FontStyle.Regular, GraphicsUnit.Point);
+        using var font = new Font(IconFamily, points * FontScale, FontStyle.Regular, GraphicsUnit.Point);
         using var brush = new SolidBrush(color);
         using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
         graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
@@ -337,7 +340,7 @@ sealed class UiButton : Button
         else if (Style == UiButtonStyle.Navigation && Width < 110 * s)
         {
             UiTheme.Glyph(g, Glyph, new Rectangle(0, (int)(9 * s), Width, (int)(27 * s)), ink, 15);
-            using var labelFont = new Font(Font.FontFamily, 8.5f, FontStyle.Regular);
+            using var labelFont = new Font(Font.FontFamily, 8.5f * UiTheme.FontScale, FontStyle.Regular);
             using var textBrush = new SolidBrush(ink);
             using var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter };
             g.DrawString(Text, labelFont, textBrush, new RectangleF(4 * s, Height - 30 * s, Width - 8 * s, 24 * s), format);

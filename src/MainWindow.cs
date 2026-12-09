@@ -24,7 +24,8 @@ public sealed partial class MainWindow : Form
     readonly ArtworkCache artwork;
     readonly HashSet<Font> ownedFonts = new(ReferenceEqualityComparer.Instance);
     readonly Dictionary<(string Family, float Size, FontStyle Style), Font> sharedFonts = [];
-    Font OwnedFont(float size, FontStyle style = FontStyle.Regular)
+    Font OwnedFont(float size, FontStyle style = FontStyle.Regular) => OwnedFontExact(size * UiTheme.FontScale, style);
+    Font OwnedFontExact(float size, FontStyle style)
     {
         var key = (Font.FontFamily.Name, size, style);
         if (sharedFonts.TryGetValue(key, out var existing)) return existing;
@@ -241,6 +242,7 @@ public sealed partial class MainWindow : Form
                 Size = new Size((int)(width * dpiFactor), (int)(height * dpiFactor));
         }
         dpiReady = true;
+        ApplyDpi(DeviceDpi); // Fonts follow the window's screen even when it differs from the system DPI.
         SizeChanged += (_, _) => ResponsiveChrome();
         ResponsiveChrome();
         layoutAlbumShelf?.Invoke();
@@ -260,6 +262,61 @@ public sealed partial class MainWindow : Form
         LayoutChrome(); LayoutVideoOverlay();
         if (modeChanged && dpiReady && !full && !immersiveVideo && !changingVideoPresentation && page == "正在播放") Render();
     }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern uint GetDpiForSystem();
+    static readonly float systemDpi = Math.Max(96u, GetDpiForSystem());
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e); // Applies Windows' suggested bounds for the new screen.
+        if (dpiReady && e.DeviceDpiNew != e.DeviceDpiOld) ApplyDpi(e.DeviceDpiNew);
+    }
+
+    // The shell is laid out from dpiFactor and its fonts are point sizes that
+    // GDI converts at the system DPI. Moving to a screen with another scale
+    // rescales both, then rebuilds the page so cached layout is recomputed.
+    void ApplyDpi(int dpi)
+    {
+        float next = dpi / 96f, layoutRatio = next / dpiFactor;
+        float nextFontScale = dpi / systemDpi, fontRatio = nextFontScale / UiTheme.FontScale;
+        bool layout = Math.Abs(layoutRatio - 1) > .001f, fonts = Math.Abs(fontRatio - 1) > .001f;
+        if (!layout && !fonts) return;
+        SuspendLayout();
+        try
+        {
+            var detached = new List<Control>();
+            if (!Contains(stage)) detached.Add(stage);
+            if (fonts)
+            {
+                var explicitFonts = new List<(Control Control, Font Font)>();
+                void Collect(Control control)
+                {
+                    foreach (Control child in control.Controls)
+                    {
+                        if (!ReferenceEquals(child.Font, control.Font)) explicitFonts.Add((child, child.Font));
+                        Collect(child);
+                    }
+                }
+                Collect(this);
+                foreach (var control in detached) { explicitFonts.Add((control, control.Font)); Collect(control); }
+                UiTheme.FontScale = nextFontScale;
+                sharedFonts.Clear(); // Fonts in use stay owned and are disposed with the window.
+                Font = OwnedFontExact(10.5f * nextFontScale, FontStyle.Regular);
+                foreach (var (control, font) in explicitFonts)
+                    control.Font = OwnedFontExact((float)Math.Round(font.Size * fontRatio, 2), font.Style);
+            }
+            if (layout)
+            {
+                dpiFactor = next;
+                foreach (Control child in Controls.Cast<Control>().Concat(detached)) child.Scale(new SizeF(layoutRatio, layoutRatio));
+                MinimumSize = new Size((int)(900 * dpiFactor), (int)(620 * dpiFactor));
+            }
+        }
+        finally { ResumeLayout(); }
+        railQueueDirty = true;
+        Render(); ResponsiveChrome(); layoutAlbumShelf?.Invoke(); Invalidate(true);
+    }
+
     void MarkScaled(Control c)
     {
         dpiScaled.Add(c);
@@ -1310,6 +1367,20 @@ public sealed partial class MainWindow : Form
         { ShowVideoDetails(details); return true; }
         if (keyData == Keys.Enter && page == "视频库" && grid is { ContainsFocus: true } && SelectedVideo() is { } videoItem)
         { Play(videoItem); return true; }
+        // Song lists, album/artist/folder tracks, favorites and search
+        // results share this table: Enter plays, the menu key opens actions.
+        if (grid is { ContainsFocus: true } table && table.CurrentRow is { Index: >= 0 } currentRow && currentRow.Index < visible.Count)
+        {
+            var rowMedia = visible[currentRow.Index];
+            if (keyData == Keys.Enter) { Try(() => Play(rowMedia)); return true; }
+            if (keyData is Keys.Apps or (Keys.Shift | Keys.F10))
+            {
+                var area = table.GetRowDisplayRectangle(currentRow.Index, true);
+                var menu = Menu(rowMedia); UiMenus.DisposeAfterClose(menu, this);
+                menu.Show(table, new Point(area.Left + (int)(24 * dpiFactor), area.Bottom));
+                return true;
+            }
+        }
         if (immersiveVideo && keyData is Keys.Tab or (Keys.Shift | Keys.Tab) && !videoControlsVisible)
         {
             SetVideoControls(true);
@@ -1328,10 +1399,31 @@ public sealed partial class MainWindow : Form
         var binding = store.State.Shortcuts.FirstOrDefault(b => Enum.TryParse<Keys>(b.Value, out var k) && k == keyData);
         if (binding.Key == null)
             return base.ProcessCmdKey(ref msg, keyData);
-        if (search.ContainsFocus && (keyData & Keys.KeyCode) is Keys.Space or Keys.Left or Keys.Right)
+        if (FocusedControlOwnsKey(keyData))
             return base.ProcessCmdKey(ref msg, keyData);
         Try(() => { switch (binding.Key) { case "播放暂停": TogglePlayback(); break; case "下一首": Transport(() => player.Next()); break; case "上一首": Transport(() => player.Next(true)); break; case "前进5秒": SeekPlayback((player.Current?.Position ?? 0) + 5); break; case "后退5秒": SeekPlayback(Math.Max(0, (player.Current?.Position ?? 0) - 5)); break; case "全屏": Fullscreen(); break; } });
         return true;
+    }
+    // Playback shortcuts must not steal keys from the control that has
+    // focus: typing in a text box, Space on a button or switch, arrows in a
+    // tree, list, slider or album wall. Ctrl/Alt shortcuts stay global.
+    bool FocusedControlOwnsKey(Keys keyData)
+    {
+        if ((keyData & (Keys.Control | Keys.Alt)) != 0) return false;
+        Control? focused = ActiveControl;
+        while (focused is ContainerControl { ActiveControl: { } inner }) focused = inner;
+        if (focused == null) return false;
+        Keys key = keyData & Keys.KeyCode;
+        bool arrows = key is Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Home or Keys.End or Keys.PageUp or Keys.PageDown;
+        return focused switch
+        {
+            TextBoxBase or ComboBox or NumericUpDown => true,
+            // Only while keyboard focus cues are on: a mouse click also focuses
+            // a button, and Space should still mean play/pause afterwards.
+            ButtonBase or SettingsToggle => key == Keys.Space && ShowFocusCues,
+            TreeView or ListBox or ListView or TimelineSlider => key == Keys.Space || arrows,
+            _ => focused.Parent is AlbumTilePanel || focused is AlbumTilePanel ? key == Keys.Space || arrows : false,
+        };
     }
     void EditShortcuts() => EditShortcutPreferences();
     bool BitmapSubtitleSelected()

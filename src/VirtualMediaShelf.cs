@@ -213,9 +213,10 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
     {
         using var measurement = UiPerformance.MeasurePaint("paint_virtual_shelf");
         base.OnPaint(e);
-        titleFont ??= new Font(Font.FontFamily, videoMode ? 11 : 12, videoMode ? FontStyle.Regular : FontStyle.Bold);
-        detailFont ??= new Font(Font.FontFamily, videoMode ? 9 : 10, FontStyle.Regular);
-        glyphFont ??= new Font(UiTheme.IconFamily, videoMode ? 25 : 30, FontStyle.Regular);
+        float fontScale = UiTheme.FontScale;
+        titleFont ??= new Font(Font.FontFamily, (videoMode ? 11 : 12) * fontScale, videoMode ? FontStyle.Regular : FontStyle.Bold);
+        detailFont ??= new Font(Font.FontFamily, (videoMode ? 9 : 10) * fontScale, FontStyle.Regular);
+        glyphFont ??= new Font(UiTheme.IconFamily, (videoMode ? 25 : 30) * fontScale, FontStyle.Regular);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         int drawn = 0;
         foreach (int index in VisibleIndices())

@@ -178,7 +178,7 @@ internal sealed partial class VirtualMediaShelf
             using var shape = UiTheme.Round(badge, 6 * uiScale);
             using var fill = new SolidBrush(Color.FromArgb(224, 24, 30, 38));
             graphics.FillPath(fill, shape);
-            badgeFont ??= new Font(UiTheme.IconFamily, 10, FontStyle.Regular);
+            badgeFont ??= new Font(UiTheme.IconFamily, 10 * UiTheme.FontScale, FontStyle.Regular);
             TextRenderer.DrawText(graphics, UiTheme.Play, badgeFont, badge, Color.White,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
         }
