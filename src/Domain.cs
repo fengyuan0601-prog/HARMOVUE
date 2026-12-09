@@ -193,6 +193,9 @@ public sealed class AppState
         get; set;
     }
     public Dictionary<string, string> Shortcuts { get; set; } = new() { { "播放暂停", "Space" }, { "下一首", "Control, Right" }, { "上一首", "Control, Left" }, { "前进5秒", "Right" }, { "后退5秒", "Left" }, { "全屏", "F11" } };
+    // Optional update check (off by default); see UpdateCheck.cs.
+    public bool CheckUpdates { get; set; }
+    public DateTime? LastUpdateCheck { get; set; }
 }
 public sealed partial class Store : IDisposable
 {

@@ -16,7 +16,8 @@ public sealed partial class MainWindow
         shelf.SetPlayingVideo(player.Current is { Kind: "video" } current && !player.Paused ? current.Id : null);
         if (unchanged) { ShowShelf(shelf); return; }
         var entries = visible.Skip(videoShelfPage * VideoPageSize).Take(VideoPageSize).ToArray();
-        shelf.SetItems(entries.Select(m => new VirtualShelfItem(m.Id, m.Title, m.Watch + " · " + DurationText(m.Duration), m, UiTheme.Video, m.Duration > 0 ? m.Position / m.Duration : 0)).ToArray());
+        var items = entries.Select(m => new VirtualShelfItem(m.Id, m.Title, m.Watch + " · " + DurationText(m.Duration), m, UiTheme.Video, m.Duration > 0 ? m.Position / m.Duration : 0)).ToArray();
+        shelf.SetItems(items); shelfItems[shelf] = items;
         shelf.CoverLoader = (item, cancel) => LoadShelfCover(shelf, item, (Media)item.Tag!, cancel);
         void Open(VirtualShelfItem item) { var media = (Media)item.Tag!; Play(media, media.Position > 0); }
         shelf.ItemDoubleClick = Open;

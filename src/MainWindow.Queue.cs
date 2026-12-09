@@ -29,7 +29,7 @@ public sealed partial class MainWindow
             RowHeadersVisible = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect,
             BackgroundColor = UiTheme.Surface, BorderStyle = BorderStyle.None, CellBorderStyle = DataGridViewCellBorderStyle.None,
             ColumnHeadersVisible = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-            AccessibleName = "完整播放队列"
+            AccessibleName = "播放队列"
         };
         table.RowTemplate.Height = (int)(50 * DeviceDpi / 96f);
         table.DefaultCellStyle = new DataGridViewCellStyle
@@ -44,7 +44,7 @@ public sealed partial class MainWindow
             Width = (int)(68 * DeviceDpi / 96f), MinimumWidth = 54
         });
         table.Columns.Add(new GlassGridTextColumn { HeaderText = "标题", FillWeight = 48 });
-        table.Columns.Add(new GlassGridTextColumn { HeaderText = "歌手 / 状态", FillWeight = 28 });
+        table.Columns.Add(new GlassGridTextColumn { HeaderText = "歌手 / 观看", FillWeight = 28 });
         table.Columns.Add(new GlassGridTextColumn
         {
             HeaderText = "时长", AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
@@ -59,7 +59,7 @@ public sealed partial class MainWindow
             var media = store.FindById(ids[e.RowIndex]);
             e.Value = e.ColumnIndex switch
             {
-                1 => media?.Title ?? "离线记录",
+                1 => media?.Title ?? "文件已缺失的记录",
                 2 => media == null ? "" : !media.InLibrary ? "文件已缺失" : media.Kind == "music" ? media.Artist : media.Watch,
                 _ => media == null ? "" : DurationText(media.Duration)
             };
@@ -67,19 +67,86 @@ public sealed partial class MainWindow
         table.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) SelectQueue(e.RowIndex); };
         table.KeyDown += (_, e) =>
         {
-            if (e.KeyCode != Keys.Enter || table.CurrentCell == null) return;
+            if (table.CurrentCell == null) return;
+            int row = table.CurrentCell.RowIndex;
+            if (e.KeyCode == Keys.Enter) SelectQueue(row);
+            else if (e.KeyCode == Keys.Delete && e.Modifiers == Keys.None) RemoveQueueRow(row);
+            else if (e.KeyCode is Keys.Up or Keys.Down && e.Modifiers == Keys.Alt) MoveQueueRow(row, e.KeyCode == Keys.Up ? -1 : 1);
+            else return;
             e.Handled = e.SuppressKeyPress = true;
-            SelectQueue(table.CurrentCell.RowIndex);
+        };
+        table.SelectionChanged += (_, _) => UpdateQueueActions();
+        table.CellMouseDown += (_, e) =>
+        {
+            if (e.RowIndex < 0 || e.Button != MouseButtons.Right) return;
+            table.CurrentCell = table.Rows[e.RowIndex].Cells[1];
+            int row = e.RowIndex;
+            var menu = new ContextMenuStrip { BackColor = UiTheme.Surface, ForeColor = UiTheme.Ink };
+            menu.Items.Add("播放", null, (_, _) => SelectQueue(row));
+            menu.Items.Add("上移", null, (_, _) => MoveQueueRow(row, -1)).Enabled = row > 0;
+            menu.Items.Add("下移", null, (_, _) => MoveQueueRow(row, 1)).Enabled = row + 1 < player.Session.Queue.Count;
+            menu.Items.Add("从队列移除", null, (_, _) => RemoveQueueRow(row)).Enabled = !IsPlayingRow(row);
+            UiMenus.DisposeAfterClose(menu, this); menu.Show(Cursor.Position);
         };
         queueCountLabel = Caption("", 13, bold: true);
         queueCountLabel.Dock = DockStyle.Top;
         queueCountLabel.Height = 44;
         queueCountLabel.TextAlign = ContentAlignment.MiddleLeft;
-        queueEmptyLabel = Caption("队列为空", 11, UiTheme.Muted);
+        queueEmptyLabel = Caption("播放队列为空。在音乐库或视频库中选择内容开始播放。", 11, UiTheme.Muted);
         queueEmptyLabel.Dock = DockStyle.Fill;
         queueEmptyLabel.TextAlign = ContentAlignment.MiddleCenter;
-        host.Controls.AddRange([table, queueEmptyLabel, queueCountLabel]);
+        var actions = new GlassFlowPanel { Dock = DockStyle.Top, Height = 52, WrapContents = false, Padding = new Padding(0, 4, 0, 4) };
+        queueRemove = QueueAction("移除", "\uE738", () => { if (table.CurrentCell != null) RemoveQueueRow(table.CurrentCell.RowIndex); }, "从队列移除所选 · Delete");
+        queueUp = QueueAction("上移", "\uE74A", () => { if (table.CurrentCell != null) MoveQueueRow(table.CurrentCell.RowIndex, -1); }, "上移 · Alt+↑");
+        queueDown = QueueAction("下移", "\uE74B", () => { if (table.CurrentCell != null) MoveQueueRow(table.CurrentCell.RowIndex, 1); }, "下移 · Alt+↓");
+        queueClear = QueueAction("清空队列", "\uE894", ClearQueueWithConfirm, "清空队列；正在播放的条目会保留");
+        actions.Controls.AddRange([queueRemove, queueUp, queueDown, queueClear]);
+        host.Controls.AddRange([table, queueEmptyLabel, actions, queueCountLabel]);
         content.Controls.Add(host);
+    }
+
+    UiButton? queueRemove, queueUp, queueDown, queueClear;
+    UiButton QueueAction(string text, string glyph, Action action, string tip)
+    {
+        var button = (UiButton)Button(text, action, text.Length > 2 ? 112 : 84, 38);
+        button.Style = UiButtonStyle.Secondary; button.Glyph = glyph; button.Font = OwnedFont(9.5f);
+        tips.SetToolTip(button, tip); button.AccessibleDescription = tip;
+        return button;
+    }
+    bool IsPlayingRow(int row) => player.Current != null && row == player.Session.Index && store.State.Active == player.Current.Kind;
+    void UpdateQueueActions()
+    {
+        if (queueGrid == null || queueRemove == null) return;
+        int count = player.Session.Queue.Count, row = queueGrid.CurrentCell?.RowIndex ?? -1;
+        queueRemove.Enabled = row >= 0 && row < count && !IsPlayingRow(row);
+        queueUp!.Enabled = row > 0 && row < count;
+        queueDown!.Enabled = row >= 0 && row + 1 < count;
+        queueClear!.Enabled = count > (player.Current != null ? 1 : 0);
+    }
+    void RemoveQueueRow(int row)
+    {
+        if (IsPlayingRow(row)) { ShowNotice(QueueNotice, "正在播放的条目不能移除。", NoticeLevel.Info, seconds: 4); return; }
+        Try(() => { player.RemoveQueueAt(row); FocusQueueRow(row); });
+    }
+    void MoveQueueRow(int row, int delta)
+    {
+        Try(() => { if (player.MoveQueueItem(row, delta)) FocusQueueRow(row + delta); });
+    }
+    void FocusQueueRow(int row)
+    {
+        if (queueGrid is not { RowCount: > 0 } table) return;
+        row = Math.Clamp(row, 0, table.RowCount - 1);
+        table.CurrentCell = table.Rows[row].Cells[1];
+        displayedQueueIndex = player.Session.Index;
+        UpdateQueueActions();
+    }
+    void ClearQueueWithConfirm()
+    {
+        int count = player.Session.Queue.Count;
+        if (count == 0) return;
+        bool playing = player.Current != null;
+        if (!ConfirmDestructive("清空播放队列", playing ? $"移除队列中除正在播放以外的 {count - 1} 项？\n\n媒体文件、歌单和收藏不受影响。" : $"移除队列中的 {count} 项？\n\n媒体文件、歌单和收藏不受影响。", "清空")) return;
+        Try(player.ClearQueue);
     }
 
     void RefreshQueue()
@@ -104,6 +171,7 @@ public sealed partial class MainWindow
         }
         table.Visible = count > 0;
         queueEmptyLabel!.Visible = count == 0;
+        UpdateQueueActions();
         if (count > 0 && (forceSelection || displayedSession != rowSource || displayedQueueIndex != rowSource.Index))
             table.CurrentCell = table.Rows[Math.Clamp(rowSource.Index, 0, count - 1)].Cells[1];
         displayedSession = rowSource;

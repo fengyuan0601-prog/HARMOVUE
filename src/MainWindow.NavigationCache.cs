@@ -17,13 +17,12 @@ public sealed partial class MainWindow
         public required LibraryChromeEnvironment Environment { get; init; }
         public required UiButton[] Tabs { get; init; }
         public required Button Back { get; init; }
-        public required UiComboBox Filter { get; init; }
+        public required UiButton Filter { get; init; }
         public required Button Play { get; init; }
         public Button? ToggleView { get; init; }
-        public UiComboBox? Sort { get; init; }
+        public UiButton? Sort { get; init; }
         public Button? Details { get; init; }
         public string[] Filters { get; set; } = [];
-        public bool UpdatingFilter { get; set; }
     }
     sealed record LibraryEmptyCache(GlassCanvas Control, LibraryChromeEnvironment Environment, Action Arrange);
 
@@ -45,6 +44,7 @@ public sealed partial class MainWindow
     void DisposeLibraryNavigationCache()
     {
         DisposeLibraryShelves();
+        DisposeFolderTrees();
         var controls = libraryActionsCache.Values.Select(entry => (Control)entry.Control)
             .Concat(libraryEmptyCache.Values.Select(entry => (Control)entry.Control)).ToArray();
         // Remove ownership before Release so it actually disposes detached HWNDs.
@@ -96,28 +96,14 @@ public sealed partial class MainWindow
             if (cached.ToggleView is { } toggle)
             {
                 toggle.Visible = !emptyLibrary;
-                toggle.Text = useCards ? "切换列表" : "切换封面";
+                toggle.Text = useCards ? "列表视图" : "封面视图";
             }
-            if (cached.Sort is { } sort) sort.Visible = !emptyLibrary;
+            if (cached.Sort is { } sort) { sort.Visible = !emptyLibrary; SetPillText(sort, "排序", videoSort); }
             if (cached.Details is { } details) details.Visible = visible.Count > 0;
-            var combo = cached.Filter;
-            combo.Visible = filters.Length != 0;
-            if (filters.Length != 0)
-            {
-                cached.UpdatingFilter = true;
-                try
-                {
-                    if (!ReferenceEquals(cached.Filters, filters) && !cached.Filters.SequenceEqual(filters))
-                    {
-                        combo.BeginUpdate();
-                        try { combo.Items.Clear(); combo.Items.AddRange(filters); }
-                        finally { combo.EndUpdate(); }
-                    }
-                    cached.Filters = filters;
-                    if (!Equals(combo.SelectedItem, group)) combo.SelectedItem = group;
-                }
-                finally { cached.UpdatingFilter = false; }
-            }
+            var pill = cached.Filter;
+            pill.Visible = filters.Length != 0;
+            cached.Filters = filters;
+            if (filters.Length != 0) SetPillText(pill, music ? "文件夹" : "分类", FilterLabel(filters.Contains(group) ? group : "全部"));
             if (panel.Parent != content)
             {
                 // Size detached controls before WinForms creates their HWNDs.
@@ -147,8 +133,10 @@ public sealed partial class MainWindow
         {
             var tab = (UiButton)Button(label, () =>
             {
+                if ((music ? libraryMode : videoLibraryMode) == label && group == "全部") return;
+                PushLocation();
                 if (music) libraryMode = label; else videoLibraryMode = label;
-                group = "全部"; selectedList = null; Render();
+                group = "全部"; Render();
             }, label.Length > 2 ? 98 : 78, 40);
             tab.Font = OwnedFont(10);
             tab.Style = UiButtonStyle.Tab;
@@ -156,25 +144,24 @@ public sealed partial class MainWindow
             tab.Margin = new Padding(0, 0, 6, 4);
             tabs.Add(tab);
         }
-        var back = Button("返回全部", () => { group = "全部"; selectedList = null; Render(); }, 100, 40);
-        var filter = new UiComboBox { Width = 190 };
+        var back = Button("返回", () => { if (!GoBack()) { group = "全部"; Render(); } }, 88, 40);
+        ((UiButton)back).Glyph = "\uE72B";
+        var filter = Pill(music ? "按文件夹筛选" : "视频分类筛选");
         var play = Button("播放全部", () => { if (visible.Count > 0) Play(visible[0]); }, 110, 40);
-        var toggle = music ? null : Button("切换列表", ToggleVideoView, 104, 40);
+        var toggle = music ? null : Button("列表视图", ToggleVideoView, 104, 40);
         var details = music ? null : Button("详情", () => { if (SelectedVideo(inViewport: true) is { } item) ShowVideoDetails(item); }, 72, 40);
-        UiComboBox? sort = null;
+        UiButton? sort = null;
         if (!music)
         {
-            sort = new UiComboBox { Width = 112, AccessibleName = "视频排序" };
-            sort.Items.AddRange(["标题", "最近添加", "时长"]);
-            sort.SelectedItem = videoSort;
-            sort.SelectedIndexChanged += (_, _) => { if (sort.SelectedItem is string value) ChangeVideoSort(value); };
+            sort = Pill("视频排序");
+            sort.Click += (_, _) => ShowPillMenu(sort, ["标题", "最近添加", "时长"], videoSort, value => value, ChangeVideoSort);
         }
         var cached = new LibraryActionsCache
         {
             Control = panel, Environment = CurrentLibraryChromeEnvironment(), Tabs = tabs.ToArray(),
             Back = back, Filter = filter, Play = play, ToggleView = toggle, Details = details, Sort = sort
         };
-        filter.SelectedIndexChanged += (_, _) => { if (!cached.UpdatingFilter) { group = filter.Text; Render(); } };
+        filter.Click += (_, _) => ShowPillMenu(filter, cached.Filters, cached.Filters.Contains(group) ? group : "全部", FilterLabel, value => { if (value == group) return; PushLocation(); group = value; Render(); });
         panel.Controls.AddRange([.. tabs, back, filter, play]);
         if (toggle != null) panel.Controls.AddRange([sort!, toggle, details!]);
         panel.ResumeLayout(performLayout: false);
@@ -201,5 +188,54 @@ public sealed partial class MainWindow
         var arrange = AddLibraryEmptyState(welcome, page == "音乐库" ? "把喜欢的音乐，留在这里" : "把喜欢的影像，留在这里");
         libraryEmptyCache.Add(page, new(welcome, environment, arrange));
         layoutAlbumShelf = arrange;
+    }
+}
+
+public sealed partial class MainWindow
+{
+    // Filter and sort controls are pills with the same height, radius and
+    // border as the other toolbar buttons. The prefix names what they change.
+    UiButton Pill(string accessibleName)
+    {
+        var pill = (UiButton)Button("", () => { }, 120, 40);
+        pill.Style = UiButtonStyle.Secondary; pill.AccessibleName = accessibleName;
+        pill.AccessibleRole = AccessibleRole.ButtonDropDown;
+        pill.Font = OwnedFont(9.5f);
+        return pill;
+    }
+    void SetPillText(UiButton pill, string prefix, string value)
+    {
+        string text = prefix + "：" + value + "  ▾";
+        if (pill.Text == text) return;
+        pill.Text = text;
+        pill.AccessibleDescription = prefix + "：" + value;
+        float scale = dpiReady ? dpiFactor : 1;
+        int width = TextRenderer.MeasureText(text, pill.Font).Width + (int)(32 * scale);
+        pill.Width = Math.Clamp(width, (int)(96 * scale), (int)(260 * scale));
+        tips.SetToolTip(pill, pill.AccessibleDescription);
+    }
+    // "目录：E:\媒体\电影" shows as "电影"; "分类：课程" as "课程".
+    internal static string FilterLabel(string option) =>
+        option.StartsWith("目录：", StringComparison.Ordinal) || option.StartsWith("文件夹：", StringComparison.Ordinal)
+            ? Path.GetFileName(option[(option.IndexOf('：') + 1)..].TrimEnd(Path.DirectorySeparatorChar)) is { Length: > 0 } name ? name : option[(option.IndexOf('：') + 1)..]
+            : option.StartsWith("分类：", StringComparison.Ordinal) ? option[3..] : option;
+    void ShowPillMenu(UiButton pill, IReadOnlyList<string> options, string selected, Func<string, string> label, Action<string> choose)
+    {
+        var menu = new ContextMenuStrip { BackColor = UiTheme.Surface, ForeColor = UiTheme.Ink, ShowCheckMargin = true, ShowImageMargin = false };
+        string? previousGroup = null;
+        foreach (var option in options)
+        {
+            string section = option.StartsWith("目录：", StringComparison.Ordinal) ? "folder" : option.StartsWith("分类：", StringComparison.Ordinal) ? "category" : option is "未看" or "未看完" or "已看" ? "watch" : "all";
+            if (previousGroup != null && section != previousGroup) menu.Items.Add(new ToolStripSeparator());
+            previousGroup = section;
+            string value = option;
+            var item = new ToolStripMenuItem(label(option)) { Checked = option == selected };
+            if (section == "folder") item.ToolTipText = option[3..];
+            item.Click += (_, _) => Try(() => choose(value));
+            menu.Items.Add(item);
+        }
+        menu.ShowItemToolTips = true;
+        UiMenus.DisposeAfterClose(menu, this);
+        menu.Show(pill, new Point(0, pill.Height + (int)(4 * (dpiReady ? dpiFactor : 1))));
     }
 }

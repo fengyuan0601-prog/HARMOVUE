@@ -29,7 +29,7 @@ public sealed partial class MainWindow
         menu.Items.Add("播放 / 暂停", null, (_, _) => TogglePlayback());
         menu.Items.Add("打开或关闭桌面歌词", null, (_, _) => ToggleDesktopLyrics());
         menu.Items.Add("锁定或解锁桌面歌词", null, (_, _) => ToggleDesktopLyricsLock());
-        menu.Items.Add("退出", null, (_, _) => { exitRequested = true; Close(); });
+        menu.Items.Add("退出 HARMOVUE", null, (_, _) => { exitRequested = true; Close(); });
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => RestoreWindow();
         InitializeDesktopMusic();
@@ -62,11 +62,75 @@ public sealed partial class MainWindow
 
     void GroupedMusic(string mode) => AlbumShelf(mode);
 
+    // The folder tree is kept per library like the shelves, so expansion,
+    // selection and keyboard focus survive the page rebuild that applies a
+    // folder filter. Arrow keys move the selection; the filter follows after
+    // a short pause so holding an arrow key does not rebuild every row.
+    sealed class FolderTreeState
+    {
+        public required GlassTreeView Tree { get; init; }
+        public required Dictionary<string, TreeNode> Nodes { get; init; }
+        public required string Signature { get; init; }
+        public bool Updating;
+        public System.Windows.Forms.Timer? Pending;
+    }
+    readonly Dictionary<string, FolderTreeState> folderTrees = [];
+    bool refocusFolderTree;
+    bool RetainFolderTree(Control control) => folderTrees.Values.Any(state => ReferenceEquals(state.Tree, control));
+    void DisposeFolderTrees()
+    {
+        foreach (var state in folderTrees.Values) { state.Pending?.Dispose(); state.Tree.Dispose(); }
+        folderTrees.Clear();
+    }
+
     void AddFolderTree()
     {
-        var tree = new GlassTreeView { Dock = DockStyle.Left, Width = 180, BackColor = UiTheme.Surface, ForeColor = UiTheme.Ink, BorderStyle = BorderStyle.None, HideSelection = false };
-        var nodes = new Dictionary<string, TreeNode>(StringComparer.OrdinalIgnoreCase);
         string kind = page == "音乐库" ? "music" : "video";
+        var folders = LibrarySnapshot().Where(m => m.Kind == kind).Select(m => m.Folder).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(Scanner.Natural).ToArray();
+        var roots = store.State.Roots.Select(r => r.Path.TrimEnd(Path.DirectorySeparatorChar)).ToArray();
+        string signature = string.Join('\u001f', folders) + '\u001e' + string.Join('\u001f', roots) + '\u001e' + CurrentLibraryChromeEnvironment();
+        if (!folderTrees.TryGetValue(kind, out var state) || state.Tree.IsDisposed || state.Signature != signature)
+        {
+            HashSet<string>? expanded = null; string? top = null;
+            if (state is { Tree.IsDisposed: false } old)
+            {
+                expanded = old.Nodes.Where(pair => pair.Value.IsExpanded).Select(pair => pair.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                top = old.Tree.TopNode?.Tag as string;
+                old.Pending?.Dispose(); old.Tree.Parent?.Controls.Remove(old.Tree); Release(old.Tree);
+            }
+            state = folderTrees[kind] = CreateFolderTree(kind, folders, signature, expanded, top);
+        }
+        var tree = state.Tree;
+        state.Updating = true;
+        try
+        {
+            if (group.StartsWith("目录：", StringComparison.Ordinal) && state.Nodes.TryGetValue(group[3..], out var current))
+            { if (tree.SelectedNode != current) { tree.SelectedNode = current; current.EnsureVisible(); } }
+            else if (tree.SelectedNode != null) tree.SelectedNode = null;
+        }
+        finally { state.Updating = false; }
+        var host = new GlassCanvas { Dock = DockStyle.Fill };
+        if (cards != null) host.Controls.Add(cards);
+        else if (grid != null) host.Controls.Add(grid.Parent is GlassCanvas rowsHost ? rowsHost : grid);
+        if (tree.Parent != null) tree.Parent.Controls.Remove(tree);
+        host.Controls.Add(tree);
+        tree.Visible = true;
+        content.Controls.Add(host); host.BringToFront();
+        void ArrangeTree()
+        {
+            if (host.IsDisposed || tree.IsDisposed || dpiReady && !dpiScaled.Contains(host)) return;
+            float scale = dpiReady ? dpiFactor : 1;
+            int preferred = (int)((host.ClientSize.Width / scale < 640 ? 120 : Math.Clamp(host.ClientSize.Width / scale * .25f, 200, 235)) * scale);
+            tree.Width = Math.Max((int)(80 * scale), Math.Min(preferred, host.ClientSize.Width - (int)(160 * scale)));
+        }
+        host.Resize += (_, _) => ArrangeTree();
+        if (IsHandleCreated) BeginInvoke((Action)(() => { ArrangeTree(); if (refocusFolderTree && !tree.IsDisposed && tree.Parent == host) { refocusFolderTree = false; tree.Focus(); } }));
+    }
+
+    FolderTreeState CreateFolderTree(string kind, string[] folders, string signature, HashSet<string>? expanded, string? top)
+    {
+        var tree = new GlassTreeView { Dock = DockStyle.Left, Width = 180, BackColor = UiTheme.Surface, ForeColor = UiTheme.Ink, BorderStyle = BorderStyle.None, HideSelection = false, AccessibleName = kind == "music" ? "音乐文件夹" : "视频文件夹" };
+        var nodes = new Dictionary<string, TreeNode>(StringComparer.OrdinalIgnoreCase);
         TreeNode Ensure(string path, string boundary)
         {
             if (nodes.TryGetValue(path, out var node)) return node;
@@ -77,27 +141,38 @@ public sealed partial class MainWindow
             if (!path.Equals(boundary, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(parent) && parent != path) Ensure(parent, boundary).Nodes.Add(node); else tree.Nodes.Add(node);
             return node;
         }
-        foreach (string folder in LibrarySnapshot().Where(m => m.Kind == kind).Select(m => m.Folder).Distinct().OrderBy(Scanner.Natural))
+        foreach (string folder in folders)
         {
             string boundary = store.State.Roots.Select(r => r.Path.TrimEnd(Path.DirectorySeparatorChar)).Where(p => folder.Equals(p, StringComparison.OrdinalIgnoreCase) || folder.StartsWith(p + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)).OrderByDescending(p => p.Length).FirstOrDefault() ?? folder;
             Ensure(folder, boundary);
         }
-        if (group.StartsWith("目录：") && nodes.TryGetValue(group[3..], out var current)) { tree.SelectedNode = current; current.EnsureVisible(); }
-        else foreach (TreeNode node in tree.Nodes) node.Expand();
-        tree.AfterSelect += (_, e) => { if (e.Node?.Tag is string path) { group = "目录：" + path; Render(); } };
-        var host = new GlassCanvas { Dock = DockStyle.Fill };
-        if (cards != null) host.Controls.Add(cards);
-        else if (grid != null) host.Controls.Add(grid.Parent is GlassCanvas rowsHost ? rowsHost : grid);
-        host.Controls.Add(tree);
-        content.Controls.Add(host); host.BringToFront();
-        void ArrangeTree()
+        if (expanded == null) foreach (TreeNode node in tree.Nodes) node.Expand();
+        else foreach (var pair in nodes) if (expanded.Contains(pair.Key)) pair.Value.Expand();
+        if (top != null && nodes.TryGetValue(top, out var topNode)) tree.TopNode = topNode;
+        var state = new FolderTreeState { Tree = tree, Nodes = nodes, Signature = signature };
+        void Apply(string path)
         {
-            if (host.IsDisposed || dpiReady && !dpiScaled.Contains(host)) return;
-            float scale = dpiReady ? dpiFactor : 1;
-            int preferred = (int)((host.ClientSize.Width / scale < 640 ? 120 : Math.Clamp(host.ClientSize.Width / scale * .25f, 200, 235)) * scale);
-            tree.Width = Math.Max((int)(80 * scale), Math.Min(preferred, host.ClientSize.Width - (int)(160 * scale)));
+            if (tree.IsDisposed || page != (kind == "music" ? "音乐库" : "视频库") || group == "目录：" + path) return;
+            refocusFolderTree = tree.ContainsFocus;
+            PushLocation();
+            group = "目录：" + path;
+            Render();
         }
-        host.Resize += (_, _) => ArrangeTree();
-        if (IsHandleCreated) BeginInvoke((Action)ArrangeTree);
+        tree.AfterSelect += (_, e) =>
+        {
+            if (state.Updating || e.Node?.Tag is not string path) return;
+            state.Pending?.Stop();
+            if (e.Action != TreeViewAction.ByKeyboard) { Apply(path); return; }
+            state.Pending ??= new System.Windows.Forms.Timer { Interval = 280 };
+            state.Pending.Tick -= OnPending; state.Pending.Tick += OnPending;
+            state.Pending.Start();
+        };
+        void OnPending(object? sender, EventArgs e)
+        {
+            state.Pending?.Stop();
+            if (!tree.IsDisposed && tree.SelectedNode?.Tag is string path) Apply(path);
+        }
+        tree.Disposed += (_, _) => state.Pending?.Dispose();
+        return state;
     }
 }

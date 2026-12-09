@@ -35,8 +35,11 @@ public sealed partial class MainWindow
         var cached = kind == "music" ? musicFilterOptions : videoFilterOptions;
         if (cached != null) return cached;
         var library = snapshot.Where(m => m.Kind == kind).ToArray();
-        IEnumerable<string> options = new[] { "全部" }.Concat(library.Select(m => "文件夹：" + m.Folder).Distinct());
-        if (kind == "video") options = options.Concat(new[] { "未看", "未看完", "已看" }).Concat(library.Select(m => "分类：" + m.Category).Distinct());
+        // Folder filters use the same recursive "目录：" meaning as the folder tree.
+        var folders = library.Select(m => m.Folder).Where(f => f.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(f => f, StringComparer.CurrentCultureIgnoreCase).Select(f => "目录：" + f);
+        IEnumerable<string> options = new[] { "全部" };
+        if (kind == "video") options = options.Concat(new[] { "未看", "未看完", "已看" }).Concat(library.Select(m => m.Category).Where(c => c.Length > 0).Distinct().OrderBy(c => c, StringComparer.CurrentCulture).Select(c => "分类：" + c));
+        options = options.Concat(folders);
         cached = options.ToArray();
         if (kind == "music") musicFilterOptions = cached; else videoFilterOptions = cached;
         return cached;

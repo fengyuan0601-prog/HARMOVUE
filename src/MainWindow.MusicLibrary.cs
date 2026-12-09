@@ -6,7 +6,6 @@ namespace LocalMedia;
 public sealed partial class MainWindow
 {
     readonly Panel nowRail = new GlassCanvas() { Width = 320, Visible = false };
-    readonly PictureBox railCover = new CoverPictureBox { Visible = false };
     readonly UiListBox railQueue = new() { BackColor = UiTheme.Surface };
     Label railHeading = null!, railEmpty = null!;
     UiButton railQueueClose = null!, railQueueOpen = null!;
@@ -31,7 +30,7 @@ public sealed partial class MainWindow
         railQueueClose = IconButton("收起播放队列", "\uE711", ToggleQueueDrawer);
         railQueue.DoubleClick += (_, _) => { if (railQueue.SelectedIndex >= 0 && railQueue.SelectedIndex < railQueueIndices.Count) SelectQueue(railQueueIndices[railQueue.SelectedIndex]); };
         railQueue.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter && railQueue.SelectedIndex >= 0 && railQueue.SelectedIndex < railQueueIndices.Count) { SelectQueue(railQueueIndices[railQueue.SelectedIndex]); e.Handled = true; } };
-        nowRail.Controls.AddRange([railHeading, railCover, railQueueOpen, railQueueClose, railQueue, railEmpty]);
+        nowRail.Controls.AddRange([railHeading, railQueueOpen, railQueueClose, railQueue, railEmpty]);
         nowRail.Resize += (_, _) => { LayoutNowRail(); if (queueAnimating) SetQueueReveal(queueReveal); }; LayoutNowRail();
     }
     void ToggleQueueDrawer()
@@ -122,6 +121,9 @@ public sealed partial class MainWindow
         if (items.Count == 0) return;
         albumPreview = null; visible = items;
         _ = PlayWithFeedback(items.Cast<Media?>().ToArray(), 0, false);
+        // Playing from the album or artist wall keeps the wall and its scroll.
+        if (page == "音乐库" && group == "全部" && libraryMode is "专辑" or "歌手") return;
+        PushLocation();
         page = "音乐库"; group = "全部"; libraryMode = "专辑"; Render();
     }
     void UpdateNowRail()
@@ -166,8 +168,6 @@ public sealed partial class MainWindow
     {
         string key = ShelfKey(mode);
         if (musicShelfKey != key) { musicShelfKey = key; musicShelfPage = 0; }
-        var shelf = AcquireShelf("music-" + mode, ShelfSource(key, musicShelfPage), false, out bool unchanged);
-        if (unchanged) { ShowShelf(shelf); return; }
         var allGroups = visible.GroupBy(media => mode == "专辑" ? AlbumKey(media) : media.Artist).OrderBy(entry => Scanner.Natural(entry.Key)).ToList();
         musicShelfPage = Math.Clamp(musicShelfPage, 0, Math.Max(0, (allGroups.Count - 1) / 60));
         var entries = new List<VirtualShelfItem>();
@@ -178,9 +178,12 @@ public sealed partial class MainWindow
             string artist = mode == "歌手" ? items.Count + " 首歌曲" : items[0].AlbumArtist.Length > 0 ? items[0].AlbumArtist : items[0].Artist.Length > 0 ? items[0].Artist : "未知歌手";
             entries.Add(new VirtualShelfItem(entry.Key, name, artist, new ShelfAlbum(entry.Key, items), UiTheme.Music));
         }
+        var shelf = AcquireShelf("music-" + mode, $"{key}|{musicShelfPage}|{ShelfSignature(entries)}", false, out bool unchanged);
+        if (unchanged) { ShowShelf(shelf); return; }
         shelf.SetItems(entries);
+        shelfItems[shelf] = entries;
         shelf.CoverLoader = (item, cancel) => LoadShelfCover(shelf, item, ((ShelfAlbum)item.Tag!).Items[0], cancel);
-        void Open(VirtualShelfItem item) { var album = (ShelfAlbum)item.Tag!; albumPreview = null; group = (mode == "专辑" ? "专辑ID：" : "歌手：") + album.Key; Render(); }
+        void Open(VirtualShelfItem item) { var album = (ShelfAlbum)item.Tag!; albumPreview = null; PushLocation(); group = (mode == "专辑" ? "专辑ID：" : "歌手：") + album.Key; Render(); }
         void PlayAlbum(VirtualShelfItem item) { SelectAlbum(((ShelfAlbum)item.Tag!).Items); PlayRailSelection(); }
         shelf.ItemClick = Open;
         shelf.ItemActivate = (item, keys) => { if ((keys & Keys.Control) != 0) PlayAlbum(item); else Open(item); };

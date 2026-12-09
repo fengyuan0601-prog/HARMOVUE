@@ -211,15 +211,15 @@ public sealed partial class MainWindow
         };
         videoDetails = panel;
         var heading = Caption(media.Title, 14, bold: true);
-        string dimensions = media.Width > 0 && media.Height > 0 ? $"{media.Width} × {media.Height}" : "";
-        var meta = Caption(string.Join("  ·  ", new[] { DurationText(media.Duration), media.Watch, dimensions }.Where(x => x.Length > 0)), 10, UiTheme.Muted);
-        var codec = Caption(string.Join("  ·  ", new[] { media.Codec, media.Category, media.Size > 0 ? $"{media.Size / 1048576d:N1} MB" : "" }.Where(x => x.Length > 0)), 10, UiTheme.Muted);
+        // V7: every value has a field label; the path is shortened in the middle.
+        var lines = VideoDetailLines(media);
+        var meta = Caption(lines[0], 10, UiTheme.Muted);
+        var codec = Caption(lines[1], 10, UiTheme.Muted);
         var path = Caption(media.Path, 9, UiTheme.Muted);
+        BindPathLabel(path, media.Path, "位置  ");
         if (SystemInformation.HighContrast)
             foreach (var label in new[] { heading, meta, codec, path })
                 label.ForeColor = SystemColors.WindowText;
-        path.AccessibleName = media.Path;
-        tips.SetToolTip(path, media.Path);
         var play = (UiButton)Button(media.Position > 0 ? "继续播放" : "播放", () => Play(media, media.Position > 0));
         play.Style = UiButtonStyle.Primary;
         var close = IconButton("关闭视频详情", "", () => CloseVideoDetails(restoreFocus: true));

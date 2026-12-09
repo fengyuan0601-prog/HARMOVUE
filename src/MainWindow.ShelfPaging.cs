@@ -9,7 +9,15 @@ public sealed partial class MainWindow
     int videoShelfPage, musicShelfPage;
     string videoShelfKey = "", musicShelfKey = "";
     readonly Dictionary<string, (VirtualMediaShelf Shelf, string Source)> libraryShelves = [];
-    string ShelfKey(string mode) => string.Join('\u001f', page, mode, group, search.Text.Trim(), selectedList?.Name ?? "", selectedList == null ? "" : string.Join('\u001e', selectedList.Items));
+    string ShelfKey(string mode) => string.Join('\u001f', page, mode, group, page == "首页" ? search.Text.Trim() : "");
+    // What a shelf shows, not when the library last changed: playing a song
+    // bumps store.Revision (LastPlayed) but must not reset the album wall.
+    internal static string ShelfSignature(IEnumerable<VirtualShelfItem> items)
+    {
+        var hash = new HashCode(); int count = 0;
+        foreach (var item in items) { hash.Add(item.Id); hash.Add(item.Title); hash.Add(item.Detail); count++; }
+        return count + ":" + hash.ToHashCode().ToString("x8");
+    }
     string ShelfSource(string key, int index) => $"{key}|{index}|{store.Revision}|{searchRevision}|{searchPending}";
     VirtualMediaShelf AcquireShelf(string name, string source, bool video, out bool unchanged)
     {
