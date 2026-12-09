@@ -46,7 +46,7 @@ public sealed partial class MainWindow : Form
     CancellationTokenSource? openingFiles;
     int scanGeneration;
     bool restoringLibrary;
-    bool finalClosePosted, finalCloseReady;
+    bool finalClosePosted, finalCloseReady, waitedForBackgroundWork;
     Task? scanCompletion, restoreWork;
     readonly Label status = new GlassLabel() { Dock = DockStyle.Bottom, Height = 26, ForeColor = Color.Silver };
     readonly Label now = new GlassLabel() { AutoSize = false, Width = 280, Height = 54, Text = "尚未播放" };
@@ -66,7 +66,7 @@ public sealed partial class MainWindow : Form
     CancellationTokenSource searchCancel = new();
     readonly System.Windows.Forms.Timer timer = new() { Interval = 200 }; readonly Panel nav = new GlassCanvas() { Dock = DockStyle.Left, Width = 76 };
     readonly Panel main = new GlassCanvas() { Dock = DockStyle.Fill }; readonly Panel toolbar = new GlassCanvas() { Dock = DockStyle.Top, Height = 96 };
-    string page = "首页"; List<Media> visible = []; DataGridView? grid; Panel? cards; bool dragging; bool full; FormBorderStyle priorBorder; Rectangle priorBounds; CancellationTokenSource? scan; Task? scanWork; bool shuttingDown; string group = "全部"; MediaList? selectedList;
+    string page = "首页"; List<Media> visible = []; DataGridView? grid; Panel? cards; bool dragging; bool full; FormBorderStyle priorBorder; FormWindowState priorWindowState; Rectangle priorBounds; CancellationTokenSource? scan; Task? scanWork; bool shuttingDown; string group = "全部"; MediaList? selectedList;
     public MainWindow(string data, string[] args) : this(data, args, null) { }
     internal MainWindow(string data, string[] args, Store? preparedStore, bool deferPlayback = false, NativeWarmup? nativeWarmup = null, bool? startupVideoIntent = null)
     {
@@ -187,37 +187,58 @@ public sealed partial class MainWindow : Form
             if (finalClosePosted) { e.Cancel = true; return; }
             if (!shuttingDown && !exitRequested && e.CloseReason == CloseReason.UserClosing && store.State.CloseToTray)
             { e.Cancel = true; Hide(); tray.Visible = true; return; }
-            gpuWarmup.Dispose();
-            nativeWarmup?.Dispose();
-            shuttingDown = true; artwork.Dispose(); CancelPendingPlayback(); openingFiles?.Cancel(); watcher.Dispose(); tray.Dispose(); CancelScans(); CancelVideoFileCheck();
-            if (scan != null || restoreWork != null)
+            // Windows is signing out or shutting down: tear down synchronously
+            // and let the session end. Deferring here would veto the shutdown.
+            bool sessionEnding = e.CloseReason is CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing;
+            void Step(Action action) { try { action(); } catch (Exception error) { try { Diagnostics.Log(store.DirectoryPath, error); } catch { } } }
+            if (!shuttingDown)
             {
-                e.Cancel = true;
+                Step(gpuWarmup.Dispose);
+                Step(() => nativeWarmup?.Dispose());
+                shuttingDown = true;
+                Step(artwork.Dispose); Step(CancelPendingPlayback); Step(() => openingFiles?.Cancel()); Step(watcher.Dispose); Step(tray.Dispose); Step(CancelScans); Step(CancelVideoFileCheck);
+            }
+            if (!sessionEnding && (scan != null || restoreWork != null) && !waitedForBackgroundWork)
+            {
+                e.Cancel = true; waitedForBackgroundWork = true;
                 main.Enabled = nav.Enabled = playerBar.Enabled = false;
                 messageUntil = DateTime.MaxValue;
                 status.Text = restoreWork != null ? "正在完成资料恢复后退出…" : "正在等待当前磁盘读取结束…";
                 status.Visible = true;
-                try { if (scanCompletion != null) await scanCompletion; if (restoreWork != null) await restoreWork; } catch { }
+                // A restore is a local database copy and must finish. A scan was
+                // cancelled; give a stalled network read a few seconds, no more.
+                try
+                {
+                    if (restoreWork != null) await restoreWork;
+                    if (scanCompletion != null) await Task.WhenAny(scanCompletion, Task.Delay(TimeSpan.FromSeconds(5)));
+                }
+                catch { }
                 if (!IsDisposed) BeginInvoke(Close);
                 return;
             }
-            CloseMusicExperience(); timer.Stop(); searchTimer.Stop(); searchTimer.Dispose(); thumbs.Cancel(); thumbs.Dispose();
-            integration?.Dispose(); player.Dispose(); stage.Dispose(); store.Dispose();
+            Step(CloseMusicExperience); Step(timer.Stop); Step(searchTimer.Stop); Step(searchTimer.Dispose); Step(thumbs.Cancel); Step(thumbs.Dispose);
+            Step(() => integration?.Dispose()); Step(player.Dispose); Step(stage.Dispose);
+            Step(store.Dispose); // A failed final save is logged; it must not keep the window alive.
+            if (sessionEnding) { Step(uiPerformance.Dispose); finalCloseReady = true; return; }
             // UIA disconnection makes outbound COM calls. Post this final step
             // outside the synchronous WM_CLOSE/SendMessage stack, after data
             // and playback have settled and before destroying native controls.
             e.Cancel = true; finalClosePosted = true;
             BeginInvoke((Action)(async () =>
             {
-                await UiAccessibility.PrepareExitAsync();
-                // Providers are now disconnected process-wide. Drop the
-                // virtual rows before HWND destruction, which otherwise asks
-                // UIA to disconnect every materialized cell again.
-                if (libraryGrid is { IsDisposed: false })
-                    using (UiPerformance.Measure("shutdown_grid_clear")) libraryGrid.RowCount = 0;
-                if (queueGrid is { IsDisposed: false }) queueGrid.Rows.Clear();
-                uiPerformance.Dispose();
-                finalCloseReady = true; Close();
+                try
+                {
+                    await UiAccessibility.PrepareExitAsync();
+                    // Providers are now disconnected process-wide. Drop the
+                    // virtual rows before HWND destruction, which otherwise asks
+                    // UIA to disconnect every materialized cell again.
+                    if (libraryGrid is { IsDisposed: false })
+                        using (UiPerformance.Measure("shutdown_grid_clear")) libraryGrid.RowCount = 0;
+                    if (queueGrid is { IsDisposed: false }) queueGrid.Rows.Clear();
+                    uiPerformance.Dispose();
+                }
+                catch (Exception error) { try { Diagnostics.Log(store.DirectoryPath, error); } catch { } }
+                finally { finalCloseReady = true; Close(); }
             }));
         };
         timer.Tick += (_, _) => Try(Tick);
@@ -835,7 +856,11 @@ public sealed partial class MainWindow : Form
                 Item("标记：" + s, () => { store.SetWatchState(m, s); Render(); });
             }
             if (m.WatchManual) Item("恢复自动观看状态", () => { store.ResumeAutomaticWatchState(m); Render(); });
-            Item(player.Current?.Id == m.Id ? "停止并重置此视频进度" : "重置此视频进度", () => { if (player.Current?.Id == m.Id) player.Clear(); store.ResetVideoProgress(m); Render(); });
+            Item(player.Current?.Id == m.Id ? "停止并重置此视频进度" : "重置此视频进度", () =>
+            {
+                if (!ConfirmDestructive("重置观看进度", $"把“{m.Title}”的观看进度和状态恢复为未看？" + (player.Current?.Id == m.Id ? "\n\n正在播放的这个视频会先停止。" : ""), "重置")) return;
+                if (player.Current?.Id == m.Id) player.Clear(); store.ResetVideoProgress(m); Render();
+            });
             Item("设置分类", () => { var c = Prompt("分类（电影、剧集、纪录片、课程、家庭视频、音乐视频或自定义）", m.Category); if (c != null) { m.Category = c; store.SaveMetadata(m); Render(); } });
         }
         Item("更换本地封面", () => { using var f = new OpenFileDialog { Filter = "图片|*.jpg;*.jpeg;*.png" }; if (f.ShowDialog() == DialogResult.OK) { using (var check = Image.FromFile(f.FileName)) { } m.CoverPath = Path.GetFullPath(f.FileName); store.SaveMetadata(m); footerMediaId = null; Render(); UpdatePlayerChrome(); } });
@@ -927,7 +952,11 @@ public sealed partial class MainWindow : Form
         buttons.Controls.Add(Button("改名", () => { var n = Prompt("名称", l.Name); if (n != null) { l.Name = n; store.SaveState(); dialog.Text = n; } }));
         buttons.Controls.Add(Button("移除所选", () => { int selected = list.SelectedIndex; if (selected >= 0) { l.Items.RemoveAt(selected); store.SaveState(); Refresh(selected); } }));
         buttons.Controls.Add(Button("导出 M3U8", () => ExportList(l)));
-        buttons.Controls.Add(Button("删除列表", () => { store.State.Lists.Remove(l); store.SaveState(); dialog.Close(); Render(); }));
+        buttons.Controls.Add(Button("删除列表", () =>
+        {
+            if (!ConfirmDestructive("删除歌单", $"删除“{l.Name}”及其中的 {l.Items.Count} 项条目？\n\n只删除这个歌单，歌曲、视频和收藏都会保留。此操作无法撤销。", "删除", dialog)) return;
+            store.State.Lists.Remove(l); store.SaveState(); dialog.Close(); Render();
+        }));
         dialog.Controls.Add(list);
         dialog.Controls.Add(buttons);
         foreach (Control child in dialog.Controls) child.Scale(new SizeF(dpiFactor, dpiFactor));
@@ -1017,41 +1046,35 @@ public sealed partial class MainWindow : Form
     void Fullscreen()
     {
         if (player.Current?.Kind == "video") { ToggleVideoFullscreen(); return; }
-        if (!full)
-        {
-            full = true;
-            priorBorder = FormBorderStyle;
-            priorBounds = Bounds;
-            FormBorderStyle = FormBorderStyle.None;
-            WindowState = FormWindowState.Normal;
-            Bounds = Screen.FromControl(this).Bounds;
-            nav.Visible = false;
-            toolbar.Visible = false;
-            if (player.Current?.Kind == "video")
-            {
-                if (page != "正在播放")
-                {
-                    page = "正在播放";
-                    Render();
-                }
-                foreach (Control c in content.Controls)
-                    if (c != stage)
-                        c.Visible = false;
-                content.Padding = Padding.Empty;
-                stage.Dock = DockStyle.Fill;
-            }
-        }
-        else
-        {
-            full = false;
-            stage.Dock = DockStyle.Top;
-            content.Padding = new Padding((int)(32 * dpiFactor), 0, (int)(32 * dpiFactor), (int)(24 * dpiFactor));
-            FormBorderStyle = priorBorder;
-            Bounds = priorBounds;
-            nav.Visible = true;
-            toolbar.Visible = true;
-            Render();
-        }
+        if (!full) EnterShellFullscreen();
+        else ExitShellFullscreen(render: true);
+    }
+    // Browse-window fullscreen. Video uses its own presentation state; the
+    // two never stack (see EnterVideoPresentation).
+    void EnterShellFullscreen()
+    {
+        if (full || immersiveVideo) return;
+        full = true;
+        priorBorder = FormBorderStyle;
+        priorWindowState = WindowState;
+        priorBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+        FormBorderStyle = FormBorderStyle.None;
+        WindowState = FormWindowState.Normal;
+        Bounds = Screen.FromControl(this).Bounds;
+        nav.Visible = false;
+        toolbar.Visible = false;
+        LayoutChrome();
+    }
+    void ExitShellFullscreen(bool render)
+    {
+        if (!full || immersiveVideo) return;
+        full = false;
+        FormBorderStyle = priorBorder;
+        Bounds = priorBounds;
+        WindowState = priorWindowState;
+        nav.Visible = true;
+        toolbar.Visible = true;
+        if (render) Render();
         LayoutChrome();
     }
     void OpenVideoMini()

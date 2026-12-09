@@ -177,6 +177,10 @@ public sealed partial class Store
         }
     }
 
+    // The library as it was before the most recent restore; restoring this
+    // file undoes that restore.
+    public string? LastRestoreSnapshot { get; private set; }
+
     public int Restore(string file)
     {
         // Never copy source SQLite objects into the live library. Only typed,
@@ -201,6 +205,7 @@ public sealed partial class Store
             {
                 string rollback = System.IO.Path.Combine(DirectoryPath, $"before-restore-{DateTime.Now:yyyyMMdd-HHmmssfff}-{Guid.NewGuid():N}.db");
                 WriteBackup(rollback);
+                LastRestoreSnapshot = rollback;
                 try { staged.BackupDatabase(db); Load(); }
                 catch { using var original = Connect(rollback, SqliteOpenMode.ReadOnly); original.Open(); original.BackupDatabase(db); Load(); throw; }
             }

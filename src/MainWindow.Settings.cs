@@ -66,7 +66,7 @@ public sealed partial class MainWindow
         {
             var actions = ActionsFor((root.Paused ? "启用" : "暂停", () => { root.Paused = !root.Paused; store.SaveState(); UpdateWatchers(); Render(); }, 64),
                 ("重新关联", () => { using var folder = new FolderBrowserDialog { Description = "选择这个媒体目录的新位置" }; if (folder.ShowDialog(this) == DialogResult.OK) { store.Relink(root.Path, folder.SelectedPath); UpdateWatchers(); Render(); RequestVideoFileCheck(force: true); } }, 92),
-                ("移除", () => { store.State.Roots.Remove(root); store.SaveState(); UpdateWatchers(); Render(); }, 64));
+                ("移除", () => RemoveRoot(root), 64));
             var rootStatus = Row(root.Path, root.Paused ? "已暂停" : "", actions, 236, showDetail: true);
             if (!root.Paused) RefreshRootAvailability(root.Path, rootStatus);
         }
@@ -106,7 +106,7 @@ public sealed partial class MainWindow
         Section("数据");
         Toggle("记录播放历史", "关闭后停止记录，已有历史会保留。", store.State.RecordHistory, value => store.State.RecordHistory = value);
         Row("备份与恢复", "保存媒体库、歌单、收藏、进度和设置；不包含媒体原文件。", ActionsFor(("导出备份", ExportSettingsBackup, 108), ("恢复备份", RestoreSettingsBackup, 108)), 224);
-        Row("播放记录", "仅清除播放器记录，不改变文件、歌单或收藏。", ActionsFor(("清除历史", () => { foreach (var media in store.Media) media.LastPlayed = null; store.Save(); status.Text = "播放历史已清除。"; }, 108), ("清除进度", () => { foreach (var media in store.Media) media.Position = 0; store.State.Music.Position = store.State.Video.Position = 0; store.Save(); status.Text = "续播进度已清除。"; }, 108)), 224);
+        Row("播放记录", "仅清除播放器记录，不改变文件、歌单或收藏。", ActionsFor(("清除历史", ClearPlayHistory, 108), ("清除进度", ClearResumeProgress, 108)), 224);
         string cache = Path.Combine(store.DirectoryPath, "cache");
         Label? cacheDetail = null;
         async void RefreshCacheSize()
@@ -162,13 +162,31 @@ public sealed partial class MainWindow
     }
     // Destructive confirmations default to Cancel: Enter or Esc never
     // removes data, only an explicit click or Tab to the action does.
-    bool ConfirmDestructive(string title, string description, string acceptText)
+    bool ConfirmDestructive(string title, string description, string acceptText, IWin32Window? owner = null)
     {
         using var dialog = new SettingsDialog(title, "", new Size(560, 260), dpiFactor, Font, acceptText);
         dialog.Body.Controls.Add(new Label { Text = description, ForeColor = UiTheme.Ink, BackColor = UiTheme.Surface, Font = Font, Dock = DockStyle.Fill });
         dialog.AcceptButton = null;
         dialog.Shown += (_, _) => (dialog.CancelButton as Control)?.Focus();
-        return dialog.ShowDialog(this) == DialogResult.OK;
+        return dialog.ShowDialog(owner ?? this) == DialogResult.OK;
+    }
+    void ClearPlayHistory()
+    {
+        if (!ConfirmDestructive("清除播放历史", "清除所有歌曲和视频的最近播放时间？\n\n歌单、收藏和续播进度不受影响。此操作无法撤销。", "清除")) return;
+        foreach (var media in store.Media) media.LastPlayed = null;
+        store.Save(); status.Text = "播放历史已清除。";
+    }
+    void ClearResumeProgress()
+    {
+        if (!ConfirmDestructive("清除续播进度", "清除所有歌曲和视频的续播位置？之后会从头开始播放。\n\n观看状态、歌单和收藏不受影响。此操作无法撤销。", "清除")) return;
+        foreach (var media in store.Media) media.Position = 0;
+        store.State.Music.Position = store.State.Video.Position = 0;
+        store.Save(); status.Text = "续播进度已清除。";
+    }
+    void RemoveRoot(Root root)
+    {
+        if (!ConfirmDestructive("移除媒体目录", $"不再扫描和监听“{root.Path}”？\n\n目录中的文件不会被删除，已有记录、收藏和歌单也会保留。", "移除")) return;
+        store.State.Roots.Remove(root); store.SaveState(); UpdateWatchers(); Render();
     }
 
     bool cleaningRecords;
@@ -211,6 +229,7 @@ public sealed partial class MainWindow
         if (restoringLibrary || shuttingDown) return;
         using var dialog = new OpenFileDialog { Filter = "数据库备份|*.db", InitialDirectory = store.DirectoryPath };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        if (!ConfirmDestructive("恢复备份", $"用“{Path.GetFileName(dialog.FileName)}”替换当前的媒体库、歌单、收藏、进度和设置？\n\n当前播放会停止。恢复前的数据会自动另存一份，之后可以用“恢复备份”选择它来撤销。", "恢复")) return;
         restoringLibrary = true;
         try
         {
@@ -226,8 +245,8 @@ public sealed partial class MainWindow
             int skippedReferences = await work;
             if (shuttingDown) return;
             player.ApplySettings(); artwork.SetEnabled(store.State.ArtworkEnabled); volume.Value = Math.Clamp(store.State.Volume, 0, 100); UpdateWatchers(); ApplyAppearance();
-            status.Text = skippedReferences == 0 ? "恢复完成。恢复前数据已自动保留。"
-                : $"恢复完成。已跳过 {skippedReferences} 条媒体类型不符的歌单或队列引用。";
+            string snapshot = store.LastRestoreSnapshot is { } saved ? $"恢复前的数据已保存为 {Path.GetFileName(saved)}（数据位置文件夹内）。" : "";
+            status.Text = (skippedReferences == 0 ? "恢复完成。" : $"恢复完成，已跳过 {skippedReferences} 条媒体类型不符的歌单或队列引用。") + snapshot;
         }
         catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!shuttingDown) status.Text = "恢复失败：" + error.Message; }
         finally { restoreWork = null; restoringLibrary = false; if (!shuttingDown && !IsDisposed) { main.Enabled = nav.Enabled = nowRail.Enabled = playerBar.Enabled = true; timer.Start(); RequestVideoFileCheck(force: true); } }

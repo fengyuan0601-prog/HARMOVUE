@@ -24,6 +24,10 @@ public sealed partial class MainWindow
     void EnterVideoPresentation()
     {
         if (immersiveVideo || changingVideoPresentation || player.Current?.Kind != "video" || miniActive) return;
+        // Leave browse fullscreen first so the presentation saves the real
+        // window frame and bounds, then continue in video fullscreen.
+        bool continueFullscreen = full;
+        if (continueFullscreen) ExitShellFullscreen(render: false);
         using var measurement = UiPerformance.Measure("video_enter_chrome");
         if (Diagnostics.PlaybackTraceEnabled)
             Diagnostics.TracePlayback("video presentation begin", player.Current.Id, detail: video.IsHandleCreated ? video.Handle.ToInt64().ToString("X") : "none");
@@ -58,6 +62,7 @@ public sealed partial class MainWindow
         }
         LayoutChrome();
         LayoutVideoOverlay();
+        if (continueFullscreen) ToggleVideoFullscreen();
         if (Diagnostics.PlaybackTraceEnabled)
             Diagnostics.TracePlayback("video presentation end", player.Current.Id, detail: video.IsHandleCreated ? video.Handle.ToInt64().ToString("X") : "none");
     }
