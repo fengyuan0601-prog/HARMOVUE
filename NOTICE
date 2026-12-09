@@ -9,6 +9,14 @@ Third-party license texts in licenses/ and native/LICENSE.LGPL remain under
 their respective terms. Dependencies are not relicensed by this notice.
 See THIRD_PARTY_NOTICES.md and docs/NATIVE_RUNTIME.md.
 
-The initial public repository is a source release based on the 1.0.4
-application. It does not distribute the previous local binary installer,
-third-party runtime binaries, private Git history, media or personal data.
+The Git repository contains source code only: no third-party runtime
+binaries, installers, private Git history, media or personal data.
+
+Since 1.0.5, versioned GitHub Releases distribute a Windows installer that
+bundles third-party binaries (the .NET runtime, libmpv/FFmpeg, SQLite and the
+NSIS installer stub). Corresponding source and relinking material for the
+bundled libmpv/FFmpeg and managed dependencies are published with the v1.0.5
+Release and are kept there permanently while later versions reuse them.
+
+The initial public repository (v1.0.4-source) was a source-only release
+based on the 1.0.4 application.

@@ -15,7 +15,9 @@ A Windows local music and video player built with C#, WinForms and libmpv. One l
 
 ![深色音乐库与播放队列](docs/images/music.png)
 
-[查看浅色主题实机截图](docs/images/light.png)
+[查看浅色主题实机截图](docs/images/light.png)。图中为历史版本运行的合成测试库。
+
+当前版本：**1.1.1**　·　[发布说明](RELEASE_NOTES.md)　·　[已知问题](docs/KNOWN_ISSUES.md)　·　[验证范围](docs/VALIDATION.md)
 
 ## 功能
 
@@ -25,39 +27,113 @@ A Windows local music and video player built with C#, WinForms and libmpv. One l
 - 数据：媒体原件只读；支持离线记录、重新定位、目录关联、数据库备份与恢复。
 - 界面：共用布局的深浅主题、玻璃边缘、可收起队列。视频进入纯画面，点击后显示控件。
 
-## 获取与构建
+# 用户指南
 
-在 [GitHub Release 下载 Windows x64 安装包](https://github.com/fengyuan0601-prog/HARMOVUE/releases/latest)。选择该版本的 `HARMOVUE-*-win-x64-Setup.exe`。安装包自带播放运行库与 .NET。可用同页的 `SHA256SUMS.txt` 核对下载文件。安装包目前未进行代码签名。
+## 系统要求
 
-新安装默认使用当前用户的标准程序目录（`%LOCALAPPDATA%\Programs\HARMOVUE`）；已有安装沿用原路径，也可在向导中选择专用目录。播放器数据保存在程序目录内的 `Data` 文件夹，重装系统前请用设置中的「导出备份」另行保存。原媒体默认只读，卸载保留播放器数据。
+- Windows 10 22H2 或 Windows 11，64 位（x64）。程序按 Windows 10 版本 2004（内部版本 19041）及以后编译，只在仍受支持的系统版本上验证。
+- 玻璃材质需要 Windows 11 22H2 及以后，深色标题栏需要 Windows 11；更早的系统使用不透明背景。实时音频频谱需要内部版本 20348 及以后。
+- 安装包自带 .NET 运行时和播放内核，不需要另外安装。安装和使用都不需要管理员权限。
 
-本软件使用 FFmpeg（本次配置为 LGPL-3.0-or-later）。各版本的发布说明提供对应依赖源码入口。R3 原生源码、修改、构建配置、重链接材料及托管依赖源码保存在 [v1.0.5 依赖归档](https://github.com/fengyuan0601-prog/HARMOVUE/releases/tag/v1.0.5)。说明见[运行库文档](docs/NATIVE_RUNTIME.md)。
+## 安装
 
-Windows x64、.NET SDK **10.0.402**、PowerShell 7：
+在 [GitHub Release](https://github.com/fengyuan0601-prog/HARMOVUE/releases/latest) 下载 `HARMOVUE-<版本>-win-x64-Setup.exe`，用同页的 `SHA256SUMS.txt` 核对下载文件：
+
+```powershell
+Get-FileHash .\HARMOVUE-1.1.1-win-x64-Setup.exe -Algorithm SHA256
+```
+
+安装包目前**没有代码签名**。首次运行时 Windows SmartScreen 可能提示“Windows 已保护你的电脑”。核对 SHA256 与 Release 页一致后，可点“更多信息”→“仍要运行”。请只从上面的 GitHub Release 页面下载。
+
+- 新安装默认放在 `%LOCALAPPDATA%\Programs\HARMOVUE`，也可在向导中选择一个专用的空文件夹。不能选择磁盘根目录、含其他文件的文件夹或目录链接；选错时向导停在目录页，可以重新选择。
+- 已有安装原位升级，沿用原安装位置。安装前请退出 HARMOVUE（包括托盘图标）。
+- 电脑上已有更新的版本时，安装程序会提示降级风险，默认不继续。
+
+### 静默安装与退出码
+
+| 参数 | 作用 |
+| --- | --- |
+| `/S` | 静默安装，不显示界面 |
+| `/D=<目录>` | 指定安装目录；必须是最后一个参数，路径不加引号 |
+| `/PRECHECKONLY` | 只检查目标目录和文件占用，不写入任何文件 |
+| `/ALLOWDOWNGRADE` | 静默安装时允许覆盖更新的已安装版本 |
+
+```powershell
+Start-Process .\HARMOVUE-1.1.1-win-x64-Setup.exe -ArgumentList '/S' -Wait -PassThru | Select-Object ExitCode
+```
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | 成功（`/PRECHECKONLY` 时表示可以安装） |
+| 1 | 用户取消 |
+| 2 | 安装后的播放内核或 SQLite 文件校验失败 |
+| 5 | 无法创建或写入安装目录，或无法建立安装保护 |
+| 87 | 安装目录无效：磁盘根目录、目录链接、含其他文件的目录或非法路径 |
+| 1618 | 另一个 HARMOVUE 安装程序正在运行 |
+| 1638 | 已安装更新的版本，静默安装未加 `/ALLOWDOWNGRADE` |
+| 其他 | 文件被占用或无法写入时返回对应的 Windows 错误码，例如 32 |
+
+静默卸载：`"%LOCALAPPDATA%\Programs\HARMOVUE\Uninstall.exe" /S`。卸载程序会先复制到临时目录再运行；需要等待结果时加 `_?=<安装目录>`，此时 `Uninstall.exe` 本身留在安装目录。程序文件被占用时卸载程序返回 Windows 错误码，不删除任何程序文件。
+
+## 数据位置与备份
+
+| 情况 | 资料库位置 |
+| --- | --- |
+| 1.1.2 及以后的新安装 | `%LOCALAPPDATA%\HARMOVUE\Data` |
+| 从 1.1.1 及更早版本升级（安装目录里已有 `Data`） | 继续使用 `<安装目录>\Data`，不会自动搬移 |
+
+资料库包含设置、媒体记录与路径引用、收藏、歌单、播放进度、会话、已保存的歌词和缓存。**媒体原件、外部字幕和手选封面原图不在资料库里**，需要另行保管。
+
+- 备份：在设置中「导出备份」，把得到的 `.db` 文件放到 OneDrive、移动硬盘等其他位置。也可以在退出 HARMOVUE（包括托盘）后复制整个 `Data` 文件夹。
+- 恢复：设置中的「恢复备份」。恢复前会确认，并自动另存恢复前的数据，可再次恢复该文件撤销。
+
+## 卸载与彻底清除
+
+从 Windows“设置 → 应用”或开始菜单卸载。卸载只删除安装程序写入的程序文件、快捷方式、文件关联和注册项。**资料库、安装目录里的其他文件和媒体都会保留**，卸载完成时会显示资料库位置。
+
+彻底清除：
+
+1. 如需保留，先导出备份。
+2. 卸载 HARMOVUE。
+3. 手动删除资料库：`%LOCALAPPDATA%\HARMOVUE` 文件夹，以及旧安装目录里的 `Data`（默认 `%LOCALAPPDATA%\Programs\HARMOVUE\Data`），再删除已空的安装目录。
+4. 可选：删除注册表项 `HKEY_CURRENT_USER\Software\LocalMedia`，其中只剩上次安装位置的记录。
+
+## 迁移到新电脑
+
+1. 在旧电脑的设置中「导出备份」，或退出后复制整个 `Data` 文件夹。
+2. 在新电脑安装 HARMOVUE，并复制媒体。
+3. 在设置中「恢复备份」；或在 HARMOVUE 未运行时，把 `Data` 文件夹放到 `%LOCALAPPDATA%\HARMOVUE\Data`。
+4. 媒体所在盘符或路径变了时，在设置中用「目录关联」把旧目录指向新目录，收藏、歌单和进度随记录保留。
+
+## 联网行为
+
+HARMOVUE 默认不联网，没有遥测和崩溃上报。只有开启「在线补封面」、手动搜索歌词、开启「检查新版本」或打开项目主页时，才会访问外部服务。主机、触发条件和发出的信息见[联网行为](docs/NETWORK.md)。
+
+## 使用
+
+双击歌曲或视频播放，从右上角导入文件或目录，使用底部队列按钮展开当前队列。详细操作见[使用说明](USAGE.md)。
+
+# 开发者指南
+
+需要 Windows x64、[global.json](global.json) 指定的 .NET SDK **10.0.402**，以及 Windows PowerShell 5.1 或 PowerShell 7。
 
 ```powershell
 git clone https://github.com/fengyuan0601-prog/HARMOVUE.git
 cd HARMOVUE
 
-# 只编译源码并运行搜索/数据测试，无需播放内核。
+# 只编译源码并运行搜索/数据测试，无需播放内核。每次输出到新的 artifacts\app-<时间> 目录。
 .\tools\build.ps1 -SourceOnly
-.\tools\test.ps1 -Application .\artifacts\app\LocalMedia.exe
+.\tools\test.ps1
 ```
 
-实际播放构建：
+可播放构建默认要求固定的 R3 `libmpv-2.dll`（SHA256 见 [DEPENDENCIES.json](DEPENDENCIES.json)），使用其他内核需显式加 `-AllowUnpinnedNative`：
 
 ```powershell
-.\tools\build.ps1 -NativeLibrary 'E:\deps\libmpv-2.dll' `
-  -OutputDirectory 'E:\build\HARMOVUE'
+.\tools\build.ps1 -NativeLibrary 'D:\deps\libmpv-2.dll' -WarmupHelper 'D:\deps\Harmovue.NativePrewarm.exe'
+.\tools\test.ps1 -MediaSample 'D:\samples\short.mp4'
 ```
 
-不要复用含有个人 `Data` 的发布目录。可选原生预热辅助程序的构建、依赖校验与安装器源码说明见[构建文档](docs/BUILD.md)。
-
-## 使用与验证
-
-双击歌曲或视频播放，从右上角导入文件或目录，使用底部队列按钮展开当前队列。详细操作与数据位置见[使用说明](USAGE.md)。
-
-HARMOVUE 1.1.1 改进视频库浏览与沉浸播放。深色封面带局部追光，封面和列表按同一影片切换，详情在库内打开，播放后可返回原浏览位置。沉浸播放采用按需显示的半透明控制条。图中为历史版本运行的合成测试库。各版本的实测范围见[验证范围](docs/VALIDATION.md)和对应的发布记录。
+脚本从不删除或覆盖已有输出，也不会把个人 `Data` 打进安装包。正式发布只用 [tools/release.ps1](tools/release.ps1)，流程见[发布手册](docs/RELEASING.md)。参数、离线还原和安装器说明见[构建文档](docs/BUILD.md)，代码结构见[架构说明](docs/ARCHITECTURE.md)。
 
 ## 参与
 
@@ -65,4 +141,4 @@ HARMOVUE 1.1.1 改进视频库浏览与沉浸播放。深色封面带局部追�
 
 ## 许可证
 
-HARMOVUE 自有代码采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE)。第三方组件保留各自许可，不由本项目重新授权；详见[第三方声明](THIRD_PARTY_NOTICES.md)。名称和标识使用说明见 [TRADEMARKS.md](TRADEMARKS.md)。
+HARMOVUE 自有代码采用 **GPL-3.0-or-later**，见 [LICENSE](LICENSE)。第三方组件保留各自许可，不由本项目重新授权，详见[第三方声明](THIRD_PARTY_NOTICES.md)。播放内核使用 FFmpeg（本次配置为 LGPL-3.0-or-later），对应源码与重链接材料见[运行库文档](docs/NATIVE_RUNTIME.md)。名称和标识使用说明见 [TRADEMARKS.md](TRADEMARKS.md)。
