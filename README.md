@@ -29,7 +29,7 @@ A Windows local music and video player built with C#, WinForms and libmpv. One l
 
 在 [GitHub Release 下载 Windows x64 安装包](https://github.com/fengyuan0601-prog/HARMOVUE/releases/latest)。选择该版本的 `HARMOVUE-*-win-x64-Setup.exe`。安装包自带播放运行库与 .NET。可用同页的 `SHA256SUMS.txt` 核对下载文件。安装包目前未进行代码签名。
 
-新安装优先使用可用的 E 盘，没有可用 E 盘（包括 E 为光驱）的电脑使用当前用户的标准程序目录；已有安装沿用原路径，也可在向导中选择专用目录。原媒体默认只读，卸载保留播放器数据。
+新安装默认使用当前用户的标准程序目录（`%LOCALAPPDATA%\Programs\HARMOVUE`）；已有安装沿用原路径，也可在向导中选择专用目录。播放器数据保存在程序目录内的 `Data` 文件夹，重装系统前请用设置中的「导出备份」另行保存。原媒体默认只读，卸载保留播放器数据。
 
 本软件使用 FFmpeg（本次配置为 LGPL-3.0-or-later）。各版本的发布说明提供对应依赖源码入口。R3 原生源码、修改、构建配置、重链接材料及托管依赖源码保存在 [v1.0.5 依赖归档](https://github.com/fengyuan0601-prog/HARMOVUE/releases/tag/v1.0.5)。说明见[运行库文档](docs/NATIVE_RUNTIME.md)。
 
