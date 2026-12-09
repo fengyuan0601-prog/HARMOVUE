@@ -11,7 +11,8 @@ public sealed partial class Store
     internal List<Media> FindStaleRecords(CancellationToken cancel)
     {
         (Media Media, string Path, string Cue, bool TrackMissing)[] all;
-        lock (gate) all = items.Select(m => (m, m.Path, m.Cue, m.CueTrackMissing)).ToArray();
+        // Records held after a restore (network locations) are not probed.
+        lock (gate) all = items.Where(m => !m.NetworkHold).Select(m => (m, m.Path, m.Cue, m.CueTrackMissing)).ToArray();
         var folders = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var stale = new List<Media>();
         foreach (var entry in all)

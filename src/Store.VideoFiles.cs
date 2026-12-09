@@ -22,7 +22,10 @@ public sealed partial class Store
         lock (gate)
         {
             cancel.ThrowIfCancellationRequested();
-            videos = items.Where(media => media.Kind == "video" && (changedPaths == null || changedPaths.Contains(media.Path)))
+            // A changed path can be a file or a created, removed or renamed folder
+            // (DirectoryMonitor records folders instead of forcing a full check).
+            // Records held after a restore are never probed.
+            videos = items.Where(media => media.Kind == "video" && !media.NetworkHold && (changedPaths == null || IsUnderAny(media.Path, changedPaths)))
                 .Select(media => (media, media.Path, media.VideoFileMissing)).ToArray();
         }
 

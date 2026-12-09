@@ -7,12 +7,80 @@ using System.Security.Cryptography;
 using System.Text.Json;
 namespace LocalMedia;
 
+// Where the library lives. Pure decision so it can be tested headlessly; the
+// caller supplies the file-system observations.
+internal static class DataLocation
+{
+    internal const string PortableMarker = "portable";
+
+    internal enum Reason { Override, Portable, ExistingAppData, LocalAppData, AppDirNotWritable }
+
+    internal static (string Path, Reason Reason) Resolve(string? overridePath, string appDirectory, string localAppData,
+        Func<string, bool> directoryExists, Func<string, bool> fileExists, Func<string, bool> writable)
+    {
+        // 1. An explicit LOCALMEDIA_DATA always wins (tests, power users).
+        if (!string.IsNullOrWhiteSpace(overridePath)) return (overridePath, Reason.Override);
+        string appData = Path.Combine(appDirectory, "Data");
+        string userData = Path.Combine(localAppData, "HARMOVUE", "Data");
+        // 2. A "portable" marker next to the exe, or 3. an existing <app>\Data
+        // (installs before 1.1.2, portable copies) keep the app-directory Data,
+        // as long as Windows lets us write there.
+        bool portable = fileExists(Path.Combine(appDirectory, PortableMarker));
+        bool existing = directoryExists(appData);
+        if (portable || existing)
+            return writable(existing ? appData : appDirectory)
+                ? (appData, portable ? Reason.Portable : Reason.ExistingAppData)
+                : (userData, Reason.AppDirNotWritable);
+        // 4. New installs keep user data out of the program directory.
+        return (userData, Reason.LocalAppData);
+    }
+
+    internal static string Resolve()
+    {
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
+        string app = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+        // Without a profile folder (very unusual service accounts) the only
+        // sensible location left is next to the program.
+        if (string.IsNullOrEmpty(local)) return Path.Combine(app, "Data");
+        return Resolve(Environment.GetEnvironmentVariable("LOCALMEDIA_DATA"), app, local, Directory.Exists, File.Exists, CanWrite).Path;
+    }
+
+    static bool CanWrite(string directory)
+    {
+        string probe = Path.Combine(directory, ".write-test-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }
+    }
+}
+
 static class Program
 {
+    // Developer switches create fixtures, open the library or play sound.
+    // They never run against a real profile.
+    static readonly string[] isolatedSwitches = ["--test-search", "--test-process-spectrum", "--test-library-data", "--test-playback-transitions",
+        "--render-pcm", "--test-subtitle-service", "--endurance-test", "--self-test", "--check-smtc", "--verify-media", "--service-test", "--check-library"];
+
+    internal static string? IsolationViolation(string[] args, string? isolatedData)
+    {
+        if (!string.IsNullOrWhiteSpace(isolatedData)) return null;
+        return args.FirstOrDefault(arg => isolatedSwitches.Contains(arg, StringComparer.OrdinalIgnoreCase));
+    }
+
     [STAThread]
     static void Main(string[] args)
     {
-        string data = Environment.GetEnvironmentVariable("LOCALMEDIA_DATA") ?? Path.Combine(AppContext.BaseDirectory, "Data");
+        if (IsolationViolation(args, Environment.GetEnvironmentVariable("LOCALMEDIA_DATA")) is { } refused)
+        {
+            string message = refused + " is a developer test/diagnostic switch. Set LOCALMEDIA_DATA to an empty, isolated folder before running it; the real library was not opened.";
+            try { Console.Error.WriteLine(message); } catch (IOException) { }
+            Environment.ExitCode = 2;
+            return;
+        }
+        string data = DataLocation.Resolve();
         Diagnostics.BeginStartupTrace();
         Diagnostics.TraceUi(data, "managed entry");
         try

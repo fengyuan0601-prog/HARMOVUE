@@ -47,8 +47,19 @@ public sealed partial class Store
                     EnsureIndexes();
                     if (!byPlainPath.TryGetValue(before, out var originals) || originals.Count != 1) continue;
                     var media = items[originals.Min];
-                    if (media.Cue.Length != 0 || media.Size != length || media.ModifiedUtc != modified
-                        || !caseOnly && byPlainPath.ContainsKey(after)) continue;
+                    if (media.Cue.Length != 0 || media.Size != length || media.ModifiedUtc != modified) continue;
+                    if (!caseOnly && byPlainPath.TryGetValue(after, out var existing))
+                    {
+                        // The new path was already indexed (scanned before the
+                        // rename was seen): fold that duplicate into the record
+                        // that holds favorites, playlists, lyrics and progress.
+                        if (existing.Count != 1) continue;
+                        var duplicate = items[existing.Min];
+                        if (ReferenceEquals(duplicate, media) || duplicate.Kind != media.Kind || duplicate.Size != length) continue;
+                        MergeMoved(media, duplicate);
+                        applied.Add(new(media, duplicate.Id));
+                        continue;
+                    }
                     MoveVideo(media, after);
                     applied.Add(new(media));
                 }
@@ -60,19 +71,21 @@ public sealed partial class Store
 
     internal List<VideoRelink> ReconcileScannedVideoMoves(string root, IEnumerable<Media> known, IEnumerable<string> paths, CancellationToken cancel)
     {
-        string prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        if (!Path.EndsInDirectorySeparator(prefix)) prefix += Path.DirectorySeparatorChar;
+        string prefix = FolderPrefix(root);
         var old = known.Where(item => item.Cue.Length == 0 && item.Size > 0 && item.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             .ToDictionary(item => item.Path, StringComparer.OrdinalIgnoreCase);
         if (old.Count == 0) return [];
         var seen = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var byStamp = old.Values.GroupBy(item => (item.Size, item.ModifiedUtc))
-            .Where(group => group.Count() == 1 && !seen.Contains(group.Single().Path))
+        // Only records whose file was not found can have moved. Each needs a
+        // unique size/time stamp among the vanished records.
+        var byStamp = old.Values.Where(item => !seen.Contains(item.Path)).GroupBy(item => (item.Size, item.ModifiedUtc))
+            .Where(group => group.Count() == 1)
             .ToDictionary(group => group.Key, group => group.Single());
         if (byStamp.Count == 0) return [];
 
-        // Include existing files in the collision check. A matching second
-        // copy makes the identity ambiguous even if it is already indexed.
+        // Exactly one file on disk may carry the stamp. If that file is already
+        // indexed (scanned before this reconciliation), ApplyVideoRenames merges
+        // the duplicate into the vanished record instead of keeping two (D1).
         var destinations = new Dictionary<(long, DateTime), (string Path, bool Ambiguous)>();
         foreach (string path in paths)
         {
@@ -83,7 +96,7 @@ public sealed partial class Store
                 var file = new FileInfo(path);
                 var key = (file.Length, file.LastWriteTimeUtc);
                 if (!byStamp.ContainsKey(key)) continue;
-                destinations[key] = (path, destinations.ContainsKey(key) || old.ContainsKey(path));
+                destinations[key] = (path, destinations.ContainsKey(key));
             }
             catch (Exception error) when (error is UnauthorizedAccessException or IOException) { }
         }
@@ -91,6 +104,27 @@ public sealed partial class Store
         var renames = destinations.Where(pair => !pair.Value.Ambiguous)
             .Select(pair => new MediaRename(byStamp[pair.Key].Path, pair.Value.Path)).ToArray();
         return ApplyVideoRenames(renames, [root], cancel);
+    }
+
+    // Background (scan/watcher) variant of a duplicate merge. State references
+    // are repointed under the store lock, but State is not serialized here:
+    // the next UI-side save writes it (A4).
+    void MergeMoved(Media keep, Media duplicate)
+    {
+        var before = keep.Snapshot();
+        MergeDuplicate(keep, duplicate);
+        var undo = ReplaceReferences(duplicate.Id, keep.Id);
+        try { SaveCore([keep], includeState: false, removedIds: [duplicate.Id]); }
+        catch
+        {
+            undo();
+            CopyMergedFields(keep, before);
+            RebuildIndexes();
+            throw;
+        }
+        stateDirty = true;
+        items.Remove(duplicate);
+        RebuildIndexes();
     }
 
     void MoveVideo(Media media, string path)
