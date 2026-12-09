@@ -82,10 +82,7 @@ static class Program
             using var mutex = new Mutex(true, name, out bool first);
             if (!first)
             {
-                using var client = new NamedPipeClientStream(".", name, PipeDirection.Out);
-                client.Connect(5000);
-                using var writer = new StreamWriter(client);
-                writer.WriteLine(JsonSerializer.Serialize(args));
+                SingleInstanceInbox.Send(name, args);
                 return;
             }
             using var inbox = new SingleInstanceInbox(name, args);

@@ -53,6 +53,41 @@ static class SelfTest
         }
         Assert(!SystemIntegration.IsRemovedOutput("auto", "default-device", "unrelated-device") && SystemIntegration.IsRemovedOutput("auto", "default-device", "default-device"), "default output ignores unrelated device removal");
         Assert(!SystemIntegration.IsRemovedOutput("wasapi/selected-endpoint", "default-device", "unrelated-device") && SystemIntegration.IsRemovedOutput("wasapi/selected-endpoint", "default-device", "prefix-selected-endpoint-suffix"), "selected output only pauses for its own removed endpoint");
+        Assert(SystemIntegration.IsRemovedOutput("auto", "speakers", "headphones", "headphones") && !SystemIntegration.IsRemovedOutput("auto", "headphones", "speakers", "monitor"),
+            "default output pauses when the endpoint just replaced as default is removed, not for other devices");
+        using (var large = new Bitmap(2000, 1000))
+        using (var encoded = new MemoryStream())
+        {
+            large.Save(encoded, System.Drawing.Imaging.ImageFormat.Png);
+            byte[]? small = SystemIntegration.SystemThumbnail(encoded.ToArray(), 512);
+            using var decoded = small == null ? null : Image.FromStream(new MemoryStream(small));
+            Assert(decoded != null && decoded.Width == 512 && decoded.Height == 256 && SystemIntegration.SystemThumbnail([1, 2, 3], 512) == null,
+                "system media cover is cached as a bounded thumbnail and invalid art is ignored");
+        }
+        string inboxName = "LocalMedia-selftest-" + Guid.NewGuid().ToString("N");
+        using (var inbox = new SingleInstanceInbox(inboxName))
+        {
+            // A connected client that never writes must not block later senders.
+            using var silent = new System.IO.Pipes.NamedPipeClientStream(".", SingleInstanceInbox.PipeName(inboxName), System.IO.Pipes.PipeDirection.Out);
+            silent.Connect(5000);
+            string previousDirectory = Environment.CurrentDirectory;
+            Environment.CurrentDirectory = root;
+            try { SingleInstanceInbox.Send(inboxName, ["relative-file.mp3", "--flag"], 5000); }
+            finally { Environment.CurrentDirectory = previousDirectory; }
+            string[] received = [];
+            Assert(SpinWait.SpinUntil(() => inbox.TryRead(out received), 5000) && received.Length == 2
+                && received[0] == Path.Combine(root, "relative-file.mp3") && received[1] == "--flag",
+                "second instance sends full paths and is not blocked by a silent pipe client");
+            using (var oversized = new System.IO.Pipes.NamedPipeClientStream(".", SingleInstanceInbox.PipeName(inboxName), System.IO.Pipes.PipeDirection.Out))
+            {
+                oversized.Connect(5000);
+                byte[] junk = new byte[2 * 1024 * 1024]; Array.Fill(junk, (byte)'a');
+                try { oversized.Write(junk); } catch (IOException) { }
+            }
+            SingleInstanceInbox.Send(inboxName, [Path.Combine(root, "after.mp3")], 5000);
+            Assert(SpinWait.SpinUntil(() => inbox.TryRead(out received), 5000) && received.SequenceEqual(new[] { Path.Combine(root, "after.mp3") }),
+                "an oversized request is dropped and the inbox keeps accepting requests");
+        }
         string wav = Path.Combine(root, "连续专辑.wav");
         using (var writer = new BinaryWriter(File.Create(wav)))
         {
