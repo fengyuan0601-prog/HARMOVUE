@@ -159,7 +159,8 @@ public sealed partial class Mpv
                     var file = System.Text.RegularExpressions.Regex.Match(line, "^FILE\\s+(?:\"([^\"]+)\"|(\\S+))", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                     if (file.Success)
                     {
-                        audio = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(expected.Sheet)!, file.Groups[1].Success ? file.Groups[1].Value : file.Groups[2].Value));
+                        // Same confinement as the scanner: a FILE outside the sheet's folder tree never matches.
+                        audio = Scanner.ResolveCueFile(expected.Sheet, file.Groups[1].Success ? file.Groups[1].Value : file.Groups[2].Value) ?? "";
                         continue;
                     }
                     var number = System.Text.RegularExpressions.Regex.Match(line, @"^TRACK\s+(\d+)\s+AUDIO", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
