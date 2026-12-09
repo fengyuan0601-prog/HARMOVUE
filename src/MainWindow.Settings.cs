@@ -35,6 +35,7 @@ public sealed partial class MainWindow
             return detail;
         }
         UiButton Action(string title, Action action, int width = 120) => (UiButton)Button(title, action, width, 36);
+        static UiButton Named(UiButton button, string name) { button.AccessibleName = name; return button; }
         void Toggle(string title, string description, bool value, Action<bool> set, bool showDetail = false)
         {
             var toggle = new SettingsToggle { Checked = value, AccessibleName = title };
@@ -109,8 +110,8 @@ public sealed partial class MainWindow
         Toggle("记录播放历史", "关闭后停止记录，已有历史会保留。", store.State.RecordHistory, value => store.State.RecordHistory = value);
         Row("备份与恢复", "保存媒体库、歌单、收藏、进度和设置；不包含媒体原文件。", ActionsFor(("导出备份", ExportSettingsBackup, 108), ("恢复备份", RestoreSettingsBackup, 108)), 224);
         Row("播放记录", "仅清除播放器记录，不改变文件、歌单或收藏。", ActionsFor(("清除历史", ClearPlayHistory, 108), ("清除进度", ClearResumeProgress, 108)), 224);
-        Row("清空播放记录", "清空两个播放队列、继续听/继续看和播放历史；媒体库、歌单、收藏和观看进度保留。", Action("清空播放记录", ClearAllSessions, 132));
-        Row("清空资料库", "移除全部记录、歌单、收藏、进度和媒体目录，回到首次使用状态；会先自动备份，媒体文件不受影响。", Action("清空资料库", ResetWholeLibrary, 132));
+        Row("清空播放记录", "清空两个播放队列、继续听/继续看和播放历史；媒体库、歌单、收藏和观看进度保留。", Named(Action("清空…", ClearAllSessions, 120), "清空播放记录"), showDetail: true);
+        Row("清空资料库", "移除全部记录、歌单、收藏、进度和媒体目录，回到首次使用状态；会先自动备份，媒体文件不受影响。", Named(Action("清空…", ResetWholeLibrary, 120), "清空资料库"), showDetail: true);
         string cache = Path.Combine(store.DirectoryPath, "cache");
         Label? cacheDetail = null;
         async void RefreshCacheSize()
@@ -125,7 +126,7 @@ public sealed partial class MainWindow
         }
         cacheDetail = Row("缓存", "正在计算…", Action("清理缓存", ClearCache), showDetail: true);
         RefreshCacheSize();
-        Row("数据位置", store.DirectoryPath, Action("打开数据文件夹", () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + store.DirectoryPath + "\"") { UseShellExecute = false }), 132), showDetail: true);
+        Row("数据位置", store.DirectoryPath, Named(Action("打开文件夹", () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + store.DirectoryPath + "\"") { UseShellExecute = false }), 120), "打开数据文件夹"), showDetail: true);
 
         Section("关于");
         Row("HARMOVUE", $"版本 {ProductVersionLabel}", Action("关于", AboutBrand), showDetail: true);
