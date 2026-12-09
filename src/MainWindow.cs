@@ -1024,8 +1024,7 @@ public sealed partial class MainWindow : Form
                 d.GetProperty("name").GetString() == "auto" ? "跟随 Windows 默认输出设备" : d.GetProperty("description").GetString() ?? "音频设备"));
             var name = Choose("音频输出设备", options, store.State.Device);
             if (name == null) return;
-            player.Engine.Set("pause", "yes");
-            player.Engine.Set("audio-device", name);
+            player.SelectOutputDevice(name);
             store.State.Device = name;
             store.SaveState();
             status.Text = "输出设备已选择，点击播放恢复。";
