@@ -295,8 +295,16 @@ public sealed partial class MainWindow
         }
         player.SetEngineOption("sub-pos", position);
     }
+    bool videoWasPaused;
     void AutoHideVideoControls()
     {
+        // Reveal the controls when playback stops on its own (pause or end of
+        // the queue): otherwise a finished video leaves a black screen with
+        // nothing to click. Only on the transition, so users can still hide
+        // the controls over a paused frame.
+        bool paused = player.Paused;
+        if (immersiveVideo && paused && !videoWasPaused && !videoControlsVisible) SetVideoControls(true);
+        videoWasPaused = paused;
         if (immersiveVideo && videoControlsVisible && Form.ActiveForm == this && videoOptions?.Visible != true && videoOverlayTop?.ContainsFocus != true && videoOverlayBottom?.ContainsFocus != true && openPlaybackMenus == 0 && !dragging && !player.Paused && DateTime.UtcNow - videoInteraction > TimeSpan.FromSeconds(3)) SetVideoControls(false);
     }
     void ToggleVideoFullscreen()

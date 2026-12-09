@@ -153,7 +153,14 @@ sealed class SettingsDialog : Form
         SaveButton = new UiButton { Text = acceptText, Style = UiButtonStyle.Primary, DialogResult = DialogResult.OK, AccessibleName = acceptText };
         var cancel = new UiButton { Text = "取消", Style = UiButtonStyle.Quiet, DialogResult = DialogResult.Cancel, AccessibleName = "取消" };
         footer.Controls.AddRange([SaveButton, cancel]);
-        void Arrange() { SaveButton.SetBounds(footer.Width - P(96), P(24), P(96), P(36)); cancel.SetBounds(footer.Width - P(204), P(24), P(96), P(36)); }
+        // The accept button grows with its label (添加并扫描, 检查并清理) instead of truncating.
+        void Arrange()
+        {
+            int accept = Math.Max(P(96), TextRenderer.MeasureText(SaveButton.Text, SaveButton.Font).Width + P(40));
+            SaveButton.SetBounds(footer.Width - accept, P(24), accept, P(36));
+            cancel.SetBounds(footer.Width - accept - P(108), P(24), P(96), P(36));
+        }
+        HandleCreated += (_, _) => Arrange();
         footer.Resize += (_, _) => Arrange();
         Controls.Add(Body); Controls.Add(footer); Controls.Add(header);
         AcceptButton = SaveButton; CancelButton = cancel; Arrange();

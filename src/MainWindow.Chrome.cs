@@ -61,6 +61,11 @@ public sealed partial class MainWindow
         rail.Material = GlassMaterial.Rail;
         rail.CornerRadius = 26;
         rail.SurfaceInset = new Padding(10, 14, 0, 14);
+        // The queue drawer overlays the page, so it uses the same floating rail
+        // material (mirrored): content beneath reads as covered, not cut off.
+        var drawer = (GlassCanvas)nowRail;
+        drawer.BackColor = UiTheme.Sidebar; drawer.Material = GlassMaterial.Rail;
+        drawer.CornerRadius = 26; drawer.SurfaceInset = new Padding(0, 14, 10, 14);
         void Route(string route, string label, string glyph)
         {
             var button = new UiButton { Text = label, Glyph = glyph, IconOnly = false, Style = UiButtonStyle.Navigation, Width = 64, Height = 66, Margin = Padding.Empty, AccessibleName = route, Font = OwnedFont(8.5f) };

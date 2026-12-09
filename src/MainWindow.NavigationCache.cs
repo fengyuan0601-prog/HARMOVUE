@@ -144,7 +144,7 @@ public sealed partial class MainWindow
             tab.Margin = new Padding(0, 0, 6, 4);
             tabs.Add(tab);
         }
-        var back = Button("返回", () => { if (!GoBack()) { group = "全部"; Render(); } }, 88, 40);
+        var back = Button("返回", () => { if (!GoBack()) { group = "全部"; Render(); } }, 112, 40); // Glyph plus label; 88 truncated to "返…".
         ((UiButton)back).Glyph = "\uE72B";
         var filter = Pill(music ? "按文件夹筛选" : "视频分类筛选");
         var play = Button("播放全部", () => { if (visible.Count > 0) Play(visible[0]); }, 110, 40);
