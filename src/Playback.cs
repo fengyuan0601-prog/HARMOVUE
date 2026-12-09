@@ -981,7 +981,7 @@ public sealed partial class Playback : IDisposable
         var indexMap = new Dictionary<int, int>();
         for (int oldIndex = 0; oldIndex < session.Queue.Count; oldIndex++)
         {
-            if (!media.TryGetValue(session.Queue[oldIndex], out var item) || item.Kind != kind) continue;
+            if (!media.TryGetValue(session.Queue[oldIndex], out var item) || item.Kind != kind || item.NetworkHold) continue;
             indexMap[oldIndex] = list.Count;
             list.Add(item); // Retain duplicate occurrences and offline future entries.
         }

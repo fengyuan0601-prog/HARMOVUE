@@ -692,22 +692,6 @@ sealed class UiComboBox : ComboBox
     }
 }
 
-sealed class UiToggle : CheckBox
-{
-    public UiToggle() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true); Cursor = Cursors.Hand; AutoSize = false; Height = 42; }
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        float s = DeviceDpi / 96f; var g = e.Graphics; g.Clear(BackColor); g.SmoothingMode = SmoothingMode.AntiAlias;
-        float inset = UiTheme.FocusInset(s);
-        var rect = new RectangleF(inset, (Height - 22 * s) / 2, 40 * s, 22 * s);
-        using var path = UiTheme.Round(rect, 11 * s);
-        using (var fill = new SolidBrush(!Enabled ? UiTheme.DisabledFill : Checked ? UiTheme.Accent : UiTheme.Track)) g.FillPath(fill, path);
-        using (var thumb = new SolidBrush(Checked ? UiTheme.PrimaryInk : UiTheme.IsLight ? Color.White : UiTheme.Ink)) g.FillEllipse(thumb, rect.X + (Checked ? 21 : 3) * s, rect.Y + 3 * s, 16 * s, 16 * s);
-        TextRenderer.DrawText(g, Text, Font, new Rectangle((int)(58 * s), 0, Math.Max(0, Width - (int)(58 * s)), Height), Enabled ? ForeColor : UiTheme.Disabled, TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-        if (Focused && ShowFocusCues) UiTheme.FocusRing(g, rect, 11 * s, s);
-    }
-}
-
 sealed class TimelineSlider : Control
 {
     int value, minimum, maximum = 100; bool active, hot;

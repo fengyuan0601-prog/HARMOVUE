@@ -167,14 +167,14 @@ public sealed partial class MainWindow
         videoOverlayTop = new VideoControlSurface { AccessibleName = "视频导航与全屏控制" };
         videoOverlayBottom = new VideoControlSurface { AccessibleName = "视频播放控制" };
         var bodyFont = OwnedFont(UiTheme.TypeScale.Body);
-        var back = (UiButton)Button("返回媒体库", () => Navigate("视频库"), 140, 40); back.Glyph = "\uE72B"; back.Style = UiButtonStyle.Quiet; back.Font = bodyFont;
+        var back = (UiButton)Button("返回", () => Navigate("视频库"), 112, 40); back.Glyph = "\uE72B"; back.Style = UiButtonStyle.Quiet; back.Font = bodyFont;
         var subtitles = (UiButton)Button("字幕", () => ChooseTrack("sub", "sid"), 76, 40); subtitles.Glyph = "\uE7F0"; subtitles.Style = UiButtonStyle.Quiet; subtitles.Font = bodyFont;
         var audio = (UiButton)Button("音轨", () => ChooseTrack("audio", "aid"), 76, 40); audio.Glyph = "\uE8D6"; audio.Style = UiButtonStyle.Quiet; audio.Font = bodyFont;
         var more = (UiButton)Button("更多", () => { }, 76, 40); more.Glyph = UiTheme.More; more.Style = UiButtonStyle.Quiet; more.Font = bodyFont;
         subtitles.AccessibleName = "字幕轨道"; audio.AccessibleName = "音轨"; more.AccessibleName = "更多视频选项";
         more.Click += (_, _) => ShowVideoOptions(more);
         var fullscreen = IconButton("全屏 / 退出全屏 · F11", UiTheme.Fullscreen, ToggleVideoFullscreen);
-        var close = IconButton("关闭播放器", "\uE8BB", Close);
+        var close = IconButton(store.State.CloseToTray ? "关闭窗口（保留在托盘）" : "退出 HARMOVUE", "\uE8BB", Close);
         // Same face and size as the back button so both baselines align.
         videoOverlayTitle = Caption(player.Current?.Title ?? "视频", UiTheme.TypeScale.Body, bold: true);
         videoOverlayTitle.TextAlign = ContentAlignment.MiddleLeft;
@@ -347,16 +347,11 @@ public sealed partial class MainWindow
         Add("章节…", Chapters); Add(loopTitle, player.CycleAbLoop);
         Add("添加当前时间书签", () => { media.Bookmarks.Add(media.Position); store.SaveMetadata(media); });
         Add("跳转书签…", () => { var value = Choose("时间书签", media.Bookmarks.Select((time, index) => new Choice(index.ToString(), Time(time))), ""); if (int.TryParse(value, out int index) && index >= 0 && index < media.Bookmarks.Count) SeekPlayback(media.Bookmarks[index]); });
-        Add("画面比例…", () => { var ratio = Prompt("输入比例：-1 自动、16:9、4:3", "-1"); if (ratio != null) player.Engine.Set("video-aspect-override", ratio); });
-        Add("定时停止…", SetStopTimer); Add("保存截图…", Screenshot); Add("媒体详情…", () => { using var detailsMenu = Menu(media); detailsMenu.Items.Cast<ToolStripItem>().First(x => x.Text == "音视频详情").PerformClick(); });
+        Add("画面比例…", ChooseAspectRatio);
+        Add("定时停止…", ChooseStopTimer); Add("保存截图…", Screenshot); Add("媒体详情…", () => { using var detailsMenu = Menu(media); detailsMenu.Items.Cast<ToolStripItem>().First(x => x.Text == "音视频详情").PerformClick(); });
         menu.Items.Add(new ToolStripSeparator());
-        Add("迷你播放器", () => { ExitVideoPresentation(); MiniWindow(); }); Add("返回视频库", () => Navigate("视频库"));
+        Add("迷你播放器", () => { ExitVideoPresentation(); MiniWindow(); }); Add("返回", () => Navigate("视频库"));
         menu.Closed += (_, _) => videoInteraction = DateTime.UtcNow;
         menu.Show(anchor, new Point(0, anchor.Height));
-    }
-    void SetStopTimer()
-    {
-        var text = Prompt("多少分钟后暂停？0 表示本曲/本集结束后停止", "30");
-        if (double.TryParse(text, out double minutes) && minutes >= 0) { player.StopAtEnd = minutes == 0; player.StopAt = minutes > 0 ? DateTime.Now.AddMinutes(minutes) : null; }
     }
 }

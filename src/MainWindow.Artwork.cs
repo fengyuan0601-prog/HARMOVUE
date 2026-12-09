@@ -11,13 +11,17 @@ public sealed partial class MainWindow
 {
     readonly Dictionary<PictureBox, (Media Media, Action? Completed)> shownCovers = [];
 
-    CoverSource MakeCoverSource(Media media) => new(media.Id, media.Path, media.Folder, media.Kind,
-        Path.Combine(store.DirectoryPath, "cache"), media.CoverPath, ArtworkQuery.From(media));
+    // Records restored onto a network share stay untouched until the user re-enables that location,
+    // so no sidecar, tag or manual cover lookup may reach the share.
+    CoverSource MakeCoverSource(Media media) => media.NetworkHold
+        ? new(media.Id, "", "", media.Kind, Path.Combine(store.DirectoryPath, "cache"), "", ArtworkQuery.From(media))
+        : new(media.Id, media.Path, media.Folder, media.Kind, Path.Combine(store.DirectoryPath, "cache"), media.CoverPath, ArtworkQuery.From(media));
 
     static Bitmap? TryLocalCover(CoverSource source)
     {
         var manual = TryCoverFile(source.CoverPath);
         if (manual != null) return manual;
+        if (source.Path.Length == 0) return null;
         foreach (string extension in new[] { ".jpg", ".jpeg", ".png" })
         {
             string[] candidates = [Path.ChangeExtension(source.Path, extension), Path.Combine(source.Folder, "cover" + extension),

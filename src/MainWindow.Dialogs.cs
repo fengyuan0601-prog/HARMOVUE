@@ -206,8 +206,6 @@ public sealed partial class MainWindow
         store.SaveState();
     }
 
-    // Track c1: MainWindow.VideoPresentation.cs "画面比例…" should call this
-    // instead of Prompt("输入比例：-1 自动、16:9、4:3").
     void ChooseAspectRatio()
     {
         string current = player.ReadEngineProperty("video-aspect-override");
@@ -216,8 +214,6 @@ public sealed partial class MainWindow
         if (value != null) player.Engine.Set("video-aspect-override", value);
     }
 
-    // Track c1: MainWindow.VideoPresentation.cs SetStopTimer should forward to
-    // this instead of Prompt("多少分钟后暂停？…").
     void ChooseStopTimer()
     {
         string selected = player.StopAtEnd ? "end" : player.StopAt is { } at ? "active" : "";
