@@ -4,15 +4,25 @@
 namespace LocalMedia;
 
 internal sealed record MediaRename(string Before, string After);
+// Paths holds changed files and, for folders that were created, removed or
+// renamed, the folder paths themselves. Consumers treat a folder path as
+// covering everything below it (Store.IsUnderAny), so such a change rescans
+// only the media folder (root) that contains it. NeedsFullCheck is reserved
+// for lost events: a watcher error/overflow, a newly started watch, or more
+// than 4096 pending paths.
 internal sealed record DirectoryChanges(HashSet<string> Paths, MediaRename[] Renames, bool NeedsFullCheck);
 
 // Native directory handles belong to one worker. Configure/Dispose only publish
 // intent; a sleeping share can never hold a lock needed by the UI thread.
 public sealed class DirectoryMonitor : IDisposable
 {
+    const int MaximumPaths = 4096;
     readonly object gate = new();
     readonly Func<string, FileSystemWatcher> create;
-    readonly Dictionary<string, FileSystemWatcher> watches = new(StringComparer.OrdinalIgnoreCase);
+    // Two watchers per root: one reports only files, one only folders. A
+    // folder event is therefore a confirmed folder, without probing a path
+    // that no longer exists.
+    readonly Dictionary<string, (FileSystemWatcher Files, FileSystemWatcher Folders)> watches = new(StringComparer.OrdinalIgnoreCase);
     readonly System.Collections.Concurrent.ConcurrentQueue<string> errors = new();
     readonly HashSet<string> changedPaths = new(StringComparer.OrdinalIgnoreCase);
     readonly List<MediaRename> renames = [];
@@ -59,6 +69,7 @@ public sealed class DirectoryMonitor : IDisposable
         }
     }
     bool Stale(int version) { lock (gate) return revision != version || disposed; }
+    static void Release((FileSystemWatcher Files, FileSystemWatcher Folders) pair) { pair.Files.Dispose(); pair.Folders.Dispose(); }
     void Drain()
     {
         while (true)
@@ -66,28 +77,24 @@ public sealed class DirectoryMonitor : IDisposable
             string[] paths; int version;
             lock (gate) { paths = wanted; version = revision; }
             while (errors.TryDequeue(out string? failed))
-                if (watches.Remove(failed, out var broken)) broken.Dispose();
+                if (watches.Remove(failed, out var broken)) Release(broken);
             foreach (string old in watches.Keys.Except(paths, StringComparer.OrdinalIgnoreCase).ToArray())
-                if (watches.Remove(old, out var watch)) watch.Dispose();
+                if (watches.Remove(old, out var watch)) Release(watch);
             bool failedAny = false, added = false;
             foreach (string path in paths)
             {
                 if (Stale(version)) break;
                 if (watches.ContainsKey(path)) continue;
-                FileSystemWatcher? watch = null;
+                FileSystemWatcher? files = null, folders = null;
                 try
                 {
-                    watch = create(path);
-                    watch.IncludeSubdirectories = true;
-                    watch.NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size;
-                    watch.Created += Change; watch.Deleted += Change; watch.Changed += Change; watch.Renamed += Change;
-                    watch.Error += (_, _) => { lock (gate) { if (disposed) return; fullCheck = true; errors.Enqueue(path); Interlocked.Exchange(ref changed, DateTime.UtcNow.Ticks); Interlocked.Exchange(ref retryAt, DateTime.UtcNow.AddSeconds(15).Ticks); } };
-                    watch.EnableRaisingEvents = true;
-                    if (Stale(version)) { watch.Dispose(); continue; }
-                    watches.Add(path, watch); added = true;
+                    files = Watch(path, NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size, folder: false);
+                    folders = Watch(path, NotifyFilters.DirectoryName, folder: true);
+                    if (Stale(version)) { files.Dispose(); folders.Dispose(); continue; }
+                    watches.Add(path, (files, folders)); added = true;
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
-                { watch?.Dispose(); failedAny = true; }
+                { files?.Dispose(); folders?.Dispose(); failedAny = true; }
             }
             Volatile.Write(ref active, watches.Keys.ToArray());
             if (added && paths.Length > 0)
@@ -101,26 +108,65 @@ public sealed class DirectoryMonitor : IDisposable
             }
         }
     }
-    void Change(object sender, FileSystemEventArgs e)
+    FileSystemWatcher Watch(string root, NotifyFilters filter, bool folder)
     {
-        string extension = Path.GetExtension(e.FullPath).ToLowerInvariant();
-        string old = e is RenamedEventArgs renamed ? Path.GetExtension(renamed.OldFullPath).ToLowerInvariant() : "";
-        bool media = Scanner.Extensions.Contains(extension), oldMedia = Scanner.Extensions.Contains(old);
-        bool directory = e.ChangeType != WatcherChangeTypes.Changed && Directory.Exists(e.FullPath);
-        bool unknownRemoval = e.ChangeType == WatcherChangeTypes.Deleted && !media && extension is not (".cue" or ".jpg" or ".jpeg" or ".png");
-        if (!directory && !unknownRemoval && extension.Length != 0 && !media && !oldMedia && extension is not (".cue" or ".jpg" or ".jpeg" or ".png") && old != ".cue") return;
+        var watch = create(root);
+        try
+        {
+            watch.IncludeSubdirectories = true;
+            watch.NotifyFilter = filter;
+            FileSystemEventHandler handler = (_, e) => Record(root, e.ChangeType, e.FullPath, (e as RenamedEventArgs)?.OldFullPath, folder);
+            watch.Created += handler; watch.Deleted += handler; watch.Changed += handler;
+            watch.Renamed += (_, e) => Record(root, e.ChangeType, e.FullPath, e.OldFullPath, folder);
+            watch.Error += (_, _) => { lock (gate) { if (disposed) return; fullCheck = true; errors.Enqueue(root); Interlocked.Exchange(ref changed, DateTime.UtcNow.Ticks); Interlocked.Exchange(ref retryAt, DateTime.UtcNow.AddSeconds(15).Ticks); } };
+            watch.EnableRaisingEvents = true;
+            return watch;
+        }
+        catch { watch.Dispose(); throw; }
+    }
+
+    static bool Relevant(string path)
+    {
+        string extension = Path.GetExtension(path);
+        return Scanner.Extensions.Contains(extension)
+            || extension.Equals(".cue", StringComparison.OrdinalIgnoreCase)
+            || extension is { Length: > 0 } && (extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase) || extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase) || extension.Equals(".png", StringComparison.OrdinalIgnoreCase));
+    }
+
+    // One watcher event. Folder events come from the folder-only watcher.
+    //  - Files: only media, CUE and cover-image paths matter; a deleted .tmp,
+    //    .part or .nfo is ignored instead of forcing a rescan (D3).
+    //  - Folders: Created/Deleted/Renamed record the folder path (and the old
+    //    path of a rename). Files moved in or out with a folder raise no events
+    //    of their own, so the containing media folder is rescanned. A folder's
+    //    Changed event only repeats what the file events already reported.
+    internal void Record(string root, WatcherChangeTypes type, string path, string? oldPath, bool folder)
+    {
+        bool newRelevant, oldRelevant;
+        if (folder)
+        {
+            if (type == WatcherChangeTypes.Changed) return;
+            newRelevant = true; oldRelevant = oldPath != null;
+        }
+        else
+        {
+            newRelevant = Relevant(path); oldRelevant = oldPath != null && Relevant(oldPath);
+            if (!newRelevant && !oldRelevant) return;
+        }
         lock (gate)
         {
-            if (disposed || sender is FileSystemWatcher watch && !wanted.Contains(watch.Path, StringComparer.OrdinalIgnoreCase)) return;
-            if (changedPaths.Count >= 4096 || extension.Length == 0 || directory || unknownRemoval) fullCheck = true;
-            else changedPaths.Add(e.FullPath);
-            if (!directory && e is RenamedEventArgs moved && oldMedia)
-            {
-                if (changedPaths.Count < 4096) changedPaths.Add(moved.OldFullPath);
-                if (media && renames.Count < 2048) renames.Add(new(moved.OldFullPath, moved.FullPath));
-            }
+            if (disposed || !wanted.Contains(root, StringComparer.OrdinalIgnoreCase)) return;
+            if (newRelevant) Add(path);
+            if (oldRelevant) Add(oldPath!);
+            if (!folder && type == WatcherChangeTypes.Renamed && oldPath != null && Scanner.IsMediaPath(oldPath) && Scanner.IsMediaPath(path) && renames.Count < 2048)
+                renames.Add(new(oldPath, path));
             Interlocked.Exchange(ref changed, DateTime.UtcNow.Ticks);
         }
+    }
+    void Add(string path)
+    {
+        if (changedPaths.Count >= MaximumPaths) fullCheck = true;
+        else changedPaths.Add(path);
     }
     public void Dispose()
     {
