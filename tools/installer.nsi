@@ -40,6 +40,36 @@ AllowSkipFiles off
 !include "InstallPreflight.nsh"
 !include "InstallTargetSafety.nsh"
 !include "RetireLegacyLayout.nsh"
+
+; File types with no default app get HARMOVUE's own type so Explorer shows the
+; music or video icon. Each claim is recorded so uninstall releases only the
+; defaults that still point at HARMOVUE.
+Function LocalMediaClaimUnownedDefault
+ ReadRegStr $R2 HKCU "Software\LocalMedia\ClaimedDefaults" "$R0"
+ StrCmp $R2 "" 0 lm_claim_write
+ ReadRegStr $R2 HKCR "$R0" ""
+ StrCmp $R2 "" 0 lm_claim_done
+ ReadRegStr $R2 HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$R0\UserChoice" "ProgId"
+ StrCmp $R2 "" 0 lm_claim_done
+ lm_claim_write:
+ WriteRegStr HKCU "Software\Classes\$R0" "" "$R1"
+ WriteRegStr HKCU "Software\LocalMedia\ClaimedDefaults" "$R0" "$R1"
+ lm_claim_done:
+FunctionEnd
+Function un.LocalMediaReleaseClaimedDefaults
+ StrCpy $R3 0
+ lm_release_loop:
+ EnumRegValue $R0 HKCU "Software\LocalMedia\ClaimedDefaults" $R3
+ StrCmp $R0 "" lm_release_done
+ ReadRegStr $R1 HKCU "Software\LocalMedia\ClaimedDefaults" "$R0"
+ ReadRegStr $R2 HKCU "Software\Classes\$R0" ""
+ StrCmp $R2 $R1 0 +2
+ DeleteRegValue HKCU "Software\Classes\$R0" ""
+ IntOp $R3 $R3 + 1
+ Goto lm_release_loop
+ lm_release_done:
+ DeleteRegKey HKCU "Software\LocalMedia\ClaimedDefaults"
+FunctionEnd
 Name "HARMOVUE"
 Icon "..\brand\assets\icon\harmovue-app.ico"
 UninstallIcon "..\brand\assets\icon\harmovue-app.ico"
@@ -250,6 +280,98 @@ Section "HARMOVUE"
  WriteRegStr HKCU "Software\Classes\.m4v\OpenWithProgids" "LocalMedia.Video" ""
  WriteRegStr HKCU "Software\Classes\Applications\LocalMedia.exe\SupportedTypes" ".m4v" ""
  WriteRegStr HKCU "Software\LocalMedia\Capabilities\FileAssociations" ".m4v" "LocalMedia.Video"
+ ; Give an icon to extensions that no app owns yet. Extensions with an existing
+ ; default or a user choice are left alone; Windows lets only the user change those.
+ StrCpy $R0 ".mp3"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".aac"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".m4a"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".flac"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".alac"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".ape"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".tta"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".wv"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".wav"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".aiff"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".aif"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".ogg"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".opus"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".wma"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".cue"
+ StrCpy $R1 "LocalMedia.Audio"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".mp4"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".mkv"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".mov"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".avi"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".webm"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".flv"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".wmv"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".asf"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".mpg"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".mpeg"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".ts"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".m2ts"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".rm"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".rmvb"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
+ StrCpy $R0 ".m4v"
+ StrCpy $R1 "LocalMedia.Video"
+ Call LocalMediaClaimUnownedDefault
  ; SHCNE_ASSOCCHANGED: let Explorer refresh file-type icons.
  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !endif
@@ -349,6 +471,7 @@ Section "Uninstall"
  IfSilent +2
  MessageBox MB_OK|MB_ICONINFORMATION "HARMOVUE 已卸载。资料库和设置仍保留在：$\r$\n$1$\r$\n$\r$\n如需彻底清除，请先导出需要的备份，再手动删除该文件夹。"
  DeleteRegKey HKCU "${LM_UNINSTALL_KEY}"
+ Call un.LocalMediaReleaseClaimedDefaults
  DeleteRegKey HKCU "Software\Classes\LocalMedia.Audio"
  DeleteRegKey HKCU "Software\Classes\LocalMedia.Video"
  DeleteRegKey HKCU "Software\Classes\LocalMedia.Media"

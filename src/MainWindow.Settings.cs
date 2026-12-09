@@ -87,6 +87,8 @@ public sealed partial class MainWindow
         Toggle("实时监听变化", "文件变化时更新播放器记录。", store.State.WatchFolders, value => { store.State.WatchFolders = value; UpdateWatchers(); });
 
         Section("播放");
+        Row("默认播放器", "在 Windows 设置中把音乐和视频文件交给 HARMOVUE 打开，资源管理器会分别显示 HARMOVUE 的音乐和视频图标。",
+            Named(Action("设为默认", OpenDefaultAppsSettings, 108), "在 Windows 设置中把 HARMOVUE 设为默认播放器"), 108, showDetail: true);
         Toggle("视频连续播放", "当前视频结束后播放队列中的下一项。", store.State.AutoNext, value => { store.State.AutoNext = value; player.ApplyEndPolicy(); });
         Toggle("随机播放", "上一首仍返回实际听过的歌曲。", store.State.Shuffle, value => store.State.Shuffle = value);
         string RepeatName() => store.State.Repeat switch { "all" => "列表循环", "one" => "单曲循环", _ => "关闭" };
