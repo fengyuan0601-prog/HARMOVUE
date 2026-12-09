@@ -176,11 +176,182 @@ static class PlaybackTransitionTest
             "playback checkpoint automatically retries after SQLite can allocate pages");
         bad.Title = previousTitle;
         player.SavePosition();
+        RunQueueAndSafetyChecks(data, fixture, store, player, first, second, missingCue, Check, Until);
         string blockedLogDirectory = Path.Combine(fixture, "no-log-directory");
         File.WriteAllText(blockedLogDirectory, "isolated fixture");
         Diagnostics.Log(blockedLogDirectory, new IOException("test diagnostics unavailable"));
         Check(File.ReadAllText(blockedLogDirectory) == "isolated fixture", "failed diagnostic writes do not interfere with the original operation");
         results.Add("Actual production service/libmpv file decode and EOF events with null output. Not GUI, physical sound, subtitle sync or device recovery proof.");
         File.WriteAllLines(Path.Combine(data, "playback-transitions.txt"), results);
+    }
+
+    static void WriteWav(string path, double seconds)
+    {
+        int frames = (int)(44100 * seconds);
+        using var writer = new BinaryWriter(File.Create(path));
+        writer.Write("RIFF"u8); writer.Write(36 + frames * 4); writer.Write("WAVEfmt "u8); writer.Write(16);
+        writer.Write((short)1); writer.Write((short)2); writer.Write(44100); writer.Write(44100 * 4);
+        writer.Write((short)4); writer.Write((short)16); writer.Write("data"u8); writer.Write(frames * 4);
+        for (int i = 0; i < frames; i++)
+        {
+            short s = (short)(Math.Sin(2 * Math.PI * 440 * i / 44100) * 3000);
+            writer.Write(s); writer.Write(s);
+        }
+    }
+
+    // Regression checks for the 1.1.2 audit fixes (N2, N3, N4, S1, S3).
+    // Everything is generated inside the isolated fixture directory.
+    static void RunQueueAndSafetyChecks(string data, string fixture, Store store, Playback player, Media first, Media second, Media missingCue,
+        Action<bool, string> Check, Func<Func<bool>, double, bool> UntilCore)
+    {
+        bool Until(Func<bool> condition, double timeout = 5) => UntilCore(condition, timeout);
+        int failures = 0; player.Failed += _ => failures++;
+        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+
+        // N3: queue actions while a saved queue exists but nothing is loaded.
+        player.Clear();
+        store.State.Repeat = "off"; store.State.AutoNext = true; store.State.Active = "video";
+        store.State.Video.Queue = [first.Id, second.Id]; store.State.Video.Index = 0; store.State.Video.History = [];
+        player.SelectQueueIndex(1);
+        Check(Until(() => player.Current?.Id == second.Id && player.Engine.Number("time-pos") > .1) && player.Session.Index == 1,
+            "selecting a saved queue row before playback starts the session at that row");
+        player.Clear();
+        store.State.Video.Queue = [first.Id, second.Id]; store.State.Video.Index = 1; store.State.Video.History = [0];
+        player.Next(true);
+        Check(Until(() => player.Current?.Id == first.Id && player.Engine.Number("time-pos") > .1) && player.Session.History.Count == 0,
+            "previous before playback starts the saved history entry and consumes it once");
+        player.Clear();
+        store.State.Video.Queue = [first.Id, second.Id]; store.State.Video.Index = 0; store.State.Video.History = [];
+        player.Next();
+        Check(Until(() => player.Current?.Id == second.Id && player.Engine.Number("time-pos") > .1) && player.Session.History.SequenceEqual(new[] { 0 }),
+            "next before playback starts the following saved entry and remembers the saved one");
+        player.Clear();
+        store.State.Video.Queue = [missingCue.Id, first.Id]; store.State.Video.Index = 1; store.State.Video.History = [0];
+        bool previousFailed = false;
+        try { player.Next(true); } catch (FileNotFoundException) { previousFailed = true; }
+        Check(previousFailed && player.Current == null && store.State.Video.History.SequenceEqual(new[] { 0 }),
+            "a failed previous keeps its history entry for a later retry");
+        player.Play([first, second], second);
+        Check(Until(() => player.Current?.Id == second.Id && player.Engine.Number("time-pos") > .1), "last queue item is playing before next");
+        int beforeEnd = failures; Exception? endError = null;
+        try { player.Next(); } catch (Exception e) { endError = e; }
+        Check(endError == null && player.Error == "" && failures == beforeEnd && player.Current?.Id == second.Id,
+            "next on the last item with repeat off is a quiet no-op");
+
+        // N4: the consecutive-failure breaker applies in every repeat mode.
+        var broken = Enumerable.Range(0, 2).Select(i =>
+        {
+            var media = new Media { Path = Path.Combine(fixture, $"breaker-{i}.mp4"), Kind = "video", Title = "Generated broken " + i };
+            File.WriteAllText(media.Path, "generated invalid media");
+            return media;
+        }).ToList();
+        store.Upsert(broken);
+        foreach (string mode in new[] { "off", "one" })
+        {
+            store.State.Repeat = mode;
+            int before = failures;
+            player.Play([broken[0], broken[1], broken[0]], broken[0]);
+            Check(Until(() => player.Error.StartsWith("队列中的文件", StringComparison.Ordinal) && player.Engine.Get("idle-active") == "yes")
+                && player.Paused && failures == before + 2, $"repeat {mode}: a fully failing queue reports the first failure, then stops once");
+            var settle = System.Diagnostics.Stopwatch.StartNew();
+            while (settle.ElapsedMilliseconds < 300) { player.Tick(); Thread.Sleep(20); }
+            Check(failures == before + 2 && player.Engine.Get("idle-active") == "yes", $"repeat {mode}: stopped queue stays idle without more reports");
+        }
+        store.State.Repeat = "off";
+        player.Play([first], first);
+        Check(Until(() => player.Current?.Id == first.Id && player.Engine.Number("time-pos") > .1), "valid file plays before a simulated event overflow");
+        var loading = typeof(Playback).GetField("loading", flags)!;
+        loading.SetValue(player, true);
+        typeof(Playback).GetMethod("OnEvent", flags)!.Invoke(player, [24, 0]);
+        Check(!(bool)loading.GetValue(player)! && player.Current?.Id == first.Id && !player.Paused,
+            "MPV_EVENT_QUEUE_OVERFLOW reconciles a stuck loading state against the live core");
+
+        // N2: a CUE track's single loop repeats only its own segment.
+        string cueDirectory = Path.Combine(fixture, "cue-loop"); Directory.CreateDirectory(cueDirectory);
+        WriteWav(Path.Combine(cueDirectory, "loop.wav"), 4.5);
+        string loopCue = Path.Combine(cueDirectory, "loop.cue");
+        File.WriteAllText(loopCue, "FILE \"loop.wav\" WAVE\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n TRACK 02 AUDIO\n INDEX 01 00:01:45\n TRACK 03 AUDIO\n INDEX 01 00:03:00\n");
+        store.UpsertCue(loopCue, Scanner.Cue(loopCue));
+        var loopTracks = store.Media.Where(m => m.Cue.Equals(Path.GetFullPath(loopCue), StringComparison.OrdinalIgnoreCase)).OrderBy(m => m.Track).ToList();
+        Check(loopTracks.Count == 3 && loopTracks[1].End == 3, "generated three-track CUE indexed");
+        store.State.Repeat = "one";
+        foreach (int k in new[] { 1, 2 })
+        {
+            var track = loopTracks[k];
+            double start = track.Start, end = track.End ?? 4.5;
+            player.PlayAt(loopTracks, k);
+            Check(Until(() => player.Current?.Id == track.Id && player.Engine.Number("time-pos") > start + .1), $"CUE track {k + 1} starts for single loop");
+            double low = double.MaxValue, high = 0, last = -1; int wraps = 0;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (clock.Elapsed.TotalSeconds < (end - start) * 2 + 1)
+            {
+                player.Tick();
+                if (double.TryParse(player.Engine.Get("time-pos"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double t))
+                {
+                    low = Math.Min(low, t); high = Math.Max(high, t);
+                    if (last > end - .5 && t < start + .5) wraps++;
+                    last = t;
+                }
+                Thread.Sleep(15);
+            }
+            // time-pos is the heard position (decoded pts minus the null AO buffer),
+            // so it dips up to that buffer below A just after the seamless wrap.
+            // The old bug restarted the lap at 0 s, far outside this margin.
+            Check(wraps >= 1 && low >= start - .6 && high <= end + .1 && player.Current?.Id == track.Id && player.Session.Index == k && player.Error == "",
+                $"CUE track {k + 1} single loop repeats only {start:0.###}-{end:0.###}s (observed {low:0.###}-{high:0.###}, wraps {wraps})");
+        }
+        store.State.Repeat = "off"; player.ApplyRepeatPolicy();
+        Check(player.Engine.Get("ab-loop-a") == "no" && player.Engine.Get("ab-loop-b") == "no" && player.Engine.Get("loop-file") == "no",
+            "turning repeat off removes the CUE segment loop");
+
+        // N10: a CUE whose first track is a data track is not misreported as changed.
+        string mixedCue = Path.Combine(cueDirectory, "mixed.cue");
+        File.WriteAllText(mixedCue, "FILE \"loop.wav\" BINARY\n TRACK 01 MODE1/2352\n INDEX 01 00:00:00\nFILE \"loop.wav\" WAVE\n TRACK 02 AUDIO\n INDEX 01 00:00:00\n");
+        store.UpsertCue(mixedCue, Scanner.Cue(mixedCue));
+        var mixed = store.Media.Single(m => m.Cue.Equals(Path.GetFullPath(mixedCue), StringComparison.OrdinalIgnoreCase));
+        int beforeMixed = failures;
+        player.Play([mixed], mixed);
+        Check(Until(() => player.Current?.Id == mixed.Id && player.Engine.Number("time-pos") > .2) && player.Error == "" && failures == beforeMixed
+            && player.Engine.Get("stream-open-filename").Equals(mixed.Path, StringComparison.OrdinalIgnoreCase),
+            "CUE with a leading non-AUDIO track passes the load guard and plays");
+
+        // S1: per-file option strings never accept spliced options.
+        string recordTarget = Path.Combine(fixture, "injected-record.mkv");
+        first.SubCodepage = "utf8,stream-record=" + recordTarget;
+        player.Play([first], first);
+        Check(Until(() => player.Current?.Id == first.Id && player.Engine.Number("time-pos") > .3)
+            && player.Engine.Get("stream-record") == "" && !File.Exists(recordTarget), "a crafted subtitle codepage cannot append loadfile options");
+        first.SubCodepage = "auto";
+        Check(Playback.FileOptionValue("a,b=c") == "%5%a,b=c" && Playback.FileOptionValue("中") == "%3%中"
+            && Playback.SafeCodepage("utf8,x=y") == "auto" && Playback.SafeCodepage("enca:zh:utf8") == "enca:zh:utf8"
+            && Playback.SafeCodepage("+cp1250") == "+cp1250" && Playback.SafeCodepage("") == "auto",
+            "loadfile option values are length-quoted and codepages are charset-validated");
+
+        // S3: a local file that sniffs as a playlist must not open network references.
+        var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); listener.Start();
+        try
+        {
+            int port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            string trap = Path.Combine(fixture, "disguised.mp3");
+            File.WriteAllText(trap, $"#EXTM3U\n#EXTINF:1,trap\nhttp://127.0.0.1:{port}/trap.mp3\n");
+            var trapMedia = new Media { Path = trap, Kind = "music", Title = "Generated disguised playlist" };
+            bool probed = Enrichment.Probe(trapMedia, CancellationToken.None).GetAwaiter().GetResult();
+            var thumbClock = System.Diagnostics.Stopwatch.StartNew();
+            Enrichment.Thumbnail(new Media { Id = "0123456789abcdef0123456789abcdef", Path = trap, Kind = "video" }, Path.Combine(store.DirectoryPath, "cache"), CancellationToken.None).GetAwaiter().GetResult();
+            double firstThumbnail = thumbClock.Elapsed.TotalSeconds; thumbClock.Restart();
+            Enrichment.Thumbnail(new Media { Id = "0123456789abcdef0123456789abcdef", Path = trap, Kind = "video" }, Path.Combine(store.DirectoryPath, "cache"), CancellationToken.None).GetAwaiter().GetResult();
+            Check(Enrichment.ThumbnailFailed(trap) && firstThumbnail < 8 && thumbClock.Elapsed.TotalSeconds < .5,
+                $"an undecodable video fails its thumbnail fast ({firstThumbnail:0.00}s) and is not retried until it changes");
+            Check(!Enrichment.SafeCacheId(@"..\escape") && Enrichment.SafeCacheId("0123456789abcdef0123456789abcdef"), "only plain record IDs may name cache files");
+            store.Upsert([trapMedia]);
+            player.Play([trapMedia], trapMedia);
+            Until(() => player.Error.Length > 0, 4);
+            var wait = System.Diagnostics.Stopwatch.StartNew();
+            while (wait.ElapsedMilliseconds < 500) { player.Tick(); Thread.Sleep(20); }
+            Check(!probed && !listener.Pending() && !player.Engine.Get("playlist").Contains("127.0.0.1", StringComparison.Ordinal),
+                "probe, thumbnail and player never follow network references sniffed from a local file");
+        }
+        finally { listener.Stop(); }
+        player.Clear();
     }
 }

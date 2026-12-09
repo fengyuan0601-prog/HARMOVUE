@@ -170,12 +170,16 @@ public sealed partial class Mpv
                         track = value; indexed = false; continue;
                     }
                     var index = System.Text.RegularExpressions.Regex.Match(line, @"^INDEX\s+01\s+(\d+):(\d+):(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    // Mirror Scanner.Cue: INDEX lines before the first AUDIO
+                    // track (e.g. a leading data track in a mixed-mode image)
+                    // belong to no indexed occurrence and are ignored.
                     if (index.Success)
                     {
-                        if (!track.HasValue || indexed || !int.TryParse(index.Groups[1].Value, out int minute)
+                        if (track is not uint current) continue;
+                        if (indexed || !int.TryParse(index.Groups[1].Value, out int minute)
                             || !int.TryParse(index.Groups[2].Value, out int second) || second >= 60
                             || !int.TryParse(index.Groups[3].Value, out int frame) || frame >= 75) return false;
-                        tracks.Add((track.Value, audio, minute * 60d + second + frame / 75d)); indexed = true;
+                        tracks.Add((current, audio, minute * 60d + second + frame / 75d)); indexed = true;
                     }
                 }
                 if (!indexed || tracks.Count == 0 || tracks.Select(t => t.Path.ToUpperInvariant() + "|" + t.Track).Distinct().Count() != tracks.Count) return false;

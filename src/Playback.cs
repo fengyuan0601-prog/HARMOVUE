@@ -55,9 +55,18 @@ public sealed partial class Mpv : IDisposable
         using (UiPerformance.Measure("mpv_options"))
         {
             Option("config", "no");
+            // Library playback, probes and thumbnails only ever open local
+            // files. Content sniffing must not turn such a file into a
+            // playlist/HLS manifest that fetches network or other references
+            // (ordered chapters, archives and lavf nested opens included).
+            Option("access-references", "no");
+            Option("load-unsafe-playlists", "no");
+            TryOption("ytdl", "no");
             string? nativeLog = Environment.GetEnvironmentVariable("LOCALMEDIA_MPV_LOG");
+            // Developer diagnostics: any absolute local path that does not yet
+            // exist (never overwrite a file, never a network share).
             if (tracePreparation && Diagnostics.PlaybackTraceEnabled && nativeLog != null && Path.IsPathFullyQualified(nativeLog)
-                && string.Equals(Path.GetPathRoot(nativeLog), "E:\\", StringComparison.OrdinalIgnoreCase) && !File.Exists(nativeLog))
+                && !nativeLog.StartsWith(@"\\", StringComparison.Ordinal) && !File.Exists(nativeLog))
             {
                 Option("log-file", nativeLog);
                 Option("msg-level", "all=v,ao/wasapi=trace,vo/gpu-next=v");
@@ -122,6 +131,18 @@ public sealed partial class Mpv : IDisposable
         if (e < 0)
             throw new Exception($"内核选项 {n}: {e}");
     }
+    // For options that only exist in some libmpv builds (e.g. without Lua).
+    void TryOption(string n, string v) => _ = mpv_set_option_string(Handle, n, v);
+    // Every path this app hands to loadfile is a fully qualified file-system
+    // path. Anything else (URLs, protocol prefixes such as "av://", relative
+    // names) would let mpv pick a non-file stream implementation.
+    internal static bool IsLocalFile(string path) =>
+        !string.IsNullOrEmpty(path) && Path.IsPathFullyQualified(path) && !path.Contains("://", StringComparison.Ordinal);
+    internal static void RequireLocalFile(string path)
+    {
+        if (!IsLocalFile(path))
+            throw new FileNotFoundException("只能播放本机或已连接媒体盘上的文件。", path);
+    }
     public string Get(string n) => ReadProperty(Handle, n);
     static string ReadProperty(nint handle, string n)
     {
@@ -160,7 +181,10 @@ public sealed partial class Mpv : IDisposable
     public void Poll()
     {
         PollDrained = false;
-        for (int i = 0; i < 100; i++)
+        // Drain generously but within a small time budget: a burst of failing
+        // entries must not overflow libmpv's event queue between UI ticks.
+        long started = Stopwatch.GetTimestamp();
+        for (int i = 0; i < 1000 && (i < 100 || Stopwatch.GetElapsedTime(started).TotalMilliseconds < 8); i++)
         {
             var e = Marshal.PtrToStructure<Event>(mpv_wait_event(Handle, 0));
             if (e.Id == 0)
@@ -267,23 +291,65 @@ public sealed partial class Playback : IDisposable
         }
     }
     public void ApplyEndPolicy() => ApplyEndPolicy(Current?.Kind);
-    void ApplyEndPolicy(string? kind)
+    void ApplyEndPolicy(string? kind, QueueSource? source = null)
     {
         if (engine == null) return;
         engine.Set("keep-open", StopAtEnd || kind == "video" && !store.State.AutoNext ? "always" : "no");
-        ApplyRepeatPolicy();
+        ApplyRepeatPolicy(source ?? currentSource);
     }
-    public void ApplyRepeatPolicy()
+    public void ApplyRepeatPolicy() => ApplyRepeatPolicy(currentSource);
+    // The native entry whose file-local A/B points form a CUE single-track loop.
+    long? segmentLoopEntry;
+    void ApplyRepeatPolicy(QueueSource? source)
     {
         if (engine == null) return;
-        engine.Set("loop-file", !StopAtEnd && store.State.Repeat == "one" ? "inf" : "no");
+        bool repeatOne = !StopAtEnd && store.State.Repeat == "one";
+        engine.Set("loop-file", repeatOne ? "inf" : "no");
         engine.Set("loop-playlist", !StopAtEnd && store.State.Repeat == "all" && nativeQueue.Count > 0 && nativeOrder.Count == nativeQueue.Count ? "inf" : "no");
+        // mpv's loop-file seeks back to the demuxer start, not to the per-file
+        // start= bound, so the second lap of a CUE track would replay the image
+        // from 0 s. A/B points take precedence over loop-file, so loop such a
+        // segment between its own bounds. They are
+        // file-local: mpv drops them as soon as this occurrence stops, so they
+        // can never leak onto the next entry. Only the live, presented entry
+        // gets them; ApplyReadyOutput calls back here for each new entry.
+        bool live = !loading && ReferenceEquals(source, currentSource) && currentEntry.HasValue;
+        var segment = repeatOne && live && source is { } s && (s.Start > 0 || s.End.HasValue) ? s : null;
+        if (segment != null && manualAbLoopEntry != currentEntry)
+        {
+            if (segmentLoopEntry == currentEntry) return;
+            // mpv ignores an A/B loop unless both points are set; the last
+            // track of an image ends at the file's own duration.
+            double end = segment.End ?? engine.Number("duration");
+            if (!double.IsFinite(end) || end <= segment.Start) return;
+            Safe(() =>
+            {
+                engine.Set("file-local-options/ab-loop-a", segment.Start);
+                engine.Set("file-local-options/ab-loop-b", end);
+                segmentLoopEntry = currentEntry;
+            });
+        }
+        else if (segment == null) ClearSegmentLoop();
+    }
+    void ClearSegmentLoop()
+    {
+        if (segmentLoopEntry is not long entry || engine is not { } active) return;
+        segmentLoopEntry = null;
+        // Once its occurrence ended mpv has already restored the old values.
+        if (entry != currentEntry || !TryNativeEntry(out long live) || live != entry) return;
+        Safe(() => active.Set("file-local-options/ab-loop-a", "no"));
+        Safe(() => active.Set("file-local-options/ab-loop-b", "no"));
     }
     public void CycleAbLoop()
     {
         if (StopAtEnd) return;
+        // A hand-set A/B loop replaces the automatic CUE segment loop; start
+        // the user's cycle from a clean state rather than clearing ours.
+        ClearSegmentLoop();
+        manualAbLoopEntry = currentEntry;
         Engine.Command("ab-loop");
     }
+    long? manualAbLoopEntry;
     public DateTime? StopAt; public string Error { get; private set; } = "";
     public Playback(Store s, nint window, bool silent = false) : this(s, window, silent, null) { }
     internal Playback(Store s, nint window, bool silent, string? pcm) : this(s, window, silent, pcm, false) { }
@@ -360,11 +426,25 @@ public sealed partial class Playback : IDisposable
             throw;
         }
     }
+    // The output device this service last applied ("auto" follows Windows).
+    // Cached so per-tick UI and device-change handlers need no native read.
+    public string OutputDevice { get; private set; } = "auto";
+    static string DeviceName(string? name) => string.IsNullOrEmpty(name) ? "auto" : name;
+    // Switching output pauses first, through the same path as every other
+    // pause, so the preparing-state pause flag stays in sync with the core.
+    public void SelectOutputDevice(string name)
+    {
+        name = DeviceName(name);
+        SetEngineOption("pause", "yes");
+        Engine.Set("audio-device", name);
+        OutputDevice = name;
+    }
     public void ApplySettings()
     {
         if (engine == null) return;
         engine.Set("volume", store.State.Volume);
         engine.Set("audio-device", store.State.Device);
+        OutputDevice = DeviceName(store.State.Device);
         engine.Set("slang", store.State.SubtitleLanguages);
         engine.Set("alang", store.State.AudioLanguages);
         engine.Set("sub-font-size", store.State.SubtitleSize);
@@ -437,7 +517,7 @@ public sealed partial class Playback : IDisposable
         ResetNativeQueue(queue);
         try
         {
-            ApplyEndPolicy(selected.Kind);
+            ApplyEndPolicy(selected.Kind, nativeQueue[index]);
             Engine.Set("vid", selected.Kind == "music" ? "no" : "auto");
             Engine.Set("speed", target.Speed);
             double position = positionOverride ?? (resume ? selected.Position : 0);
@@ -452,7 +532,7 @@ public sealed partial class Playback : IDisposable
                 for (int i = 0; i < queue.Count; i++) AddNative(i);
             else
                 EnsureSuccessors(index);
-            ApplyRepeatPolicy();
+            ApplyRepeatPolicy(nativeQueue[index]);
             Engine.Set("pause", paused ? "yes" : "no");
             int activationIndex = nativeOrder.BinarySearch(index);
             if (activationIndex < 0) throw new InvalidOperationException("所选队列条目未准备完成。");
@@ -519,13 +599,29 @@ public sealed partial class Playback : IDisposable
             index++;
         }
     }
+    // mpv splits loadfile per-file options on commas and '='. Quote every value
+    // with the length-prefixed "%n%value" form (n counts UTF-8 bytes), so a
+    // value can never terminate itself and append another option.
+    internal static string FileOptionValue(string value) =>
+        "%" + System.Text.Encoding.UTF8.GetByteCount(value).ToString(CultureInfo.InvariantCulture) + "%" + value;
+    // Codepages come from user settings and restored backups. Accept only the
+    // character set mpv's own codepage names use (cp936, enca:zh:utf8, +big5…).
+    internal static string SafeCodepage(string? codepage)
+    {
+        if (string.IsNullOrEmpty(codepage) || codepage.Length > 64) return "auto";
+        foreach (char c in codepage)
+            if (!(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or ':' or '+' or '.')) return "auto";
+        return codepage;
+    }
     string LoadNative(QueueSource source, double offset = 0, string action = "append", int index = -1)
     {
         string path = source.Path, cue = source.Cue;
         double start = source.Start;
         double? end = source.End;
-        string options = "sub-codepage=" + source.Codepage + ",start=" + (start + offset).ToString("R", CultureInfo.InvariantCulture);
-        if (end.HasValue) options += ",end=" + end.Value.ToString("R", CultureInfo.InvariantCulture);
+        Mpv.RequireLocalFile(path);
+        string options = "sub-codepage=" + FileOptionValue(SafeCodepage(source.Codepage))
+            + ",start=" + FileOptionValue((start + offset).ToString("R", CultureInfo.InvariantCulture));
+        if (end.HasValue) options += ",end=" + FileOptionValue(end.Value.ToString("R", CultureInfo.InvariantCulture));
         if (cue.Length != 0)
         {
             cueGuard ??= new Mpv.CueLoadGuard(Engine, store);
@@ -541,6 +637,7 @@ public sealed partial class Playback : IDisposable
     }
     void OnEvent(int id, int error)
     {
+        if (id == 24) { ReconcileAfterOverflow(); return; }
         long? eventEntry = id == 7 ? Engine.EndedEntryId : id is 6 or 8 or 21 ? Engine.StartedEntryId : null;
         bool skippedCue = id == 7 && eventEntry.HasValue && cueGuard?.ConsumeSkip(eventEntry.Value) == true;
         if (id is 6 or 7 or 8 or 21 && Current == null) return;
@@ -580,23 +677,20 @@ public sealed partial class Playback : IDisposable
                 }
             }
             if (Engine.EndReason is 0 or 4 && index >= 0) stagedEndedIndex = index;
-            if ((error < 0 || skippedCue) && index >= 0 && store.State.Repeat == "all")
+            if ((error < 0 || skippedCue) && index >= 0)
             {
-                if (++consecutiveOpenFailures >= Math.Min(32, nativeQueue.Count))
+                // Consecutive open failures are bounded in every repeat mode:
+                // an unplugged drive must not race through a large queue.
+                bool repeatAll = store.State.Repeat == "all";
+                int failures = ++consecutiveOpenFailures;
+                if (failures >= Math.Min(32, nativeQueue.Count) && (repeatAll || nativeQueue.Count > 1))
                 {
-                    queueAccessStopped = true;
-                    stagedEndedIndex = null;
-                    loading = false;
-                    desiredPaused = true;
-                    enginePropertyCache.Clear();
-                    CancelPendingSeek();
-                    Safe(() => Engine.Command("stop"));
-                    Safe(() => Engine.Set("pause", "yes"));
-                    Error = "队列中的文件暂时无法播放。请检查媒体位置后重试。";
-                    Failed?.Invoke(Error);
-                    Changed?.Invoke();
+                    StopFailingQueue();
+                    return;
                 }
-                return;
+                // Repeat-all reports only the stop; otherwise the first failure
+                // of a run is reported and the rest of that run stays quiet.
+                if (repeatAll || failures > 1) return;
             }
             if (skippedCue && index == Session.Index && currentEntry == eventEntry)
             {
@@ -621,6 +715,51 @@ public sealed partial class Playback : IDisposable
             Error = "播放内核错误：" + error;
             Failed?.Invoke(Error);
         }
+    }
+    void StopFailingQueue()
+    {
+        queueAccessStopped = true;
+        stagedEndedIndex = null;
+        loading = false;
+        awaitingOutputEntry = readyOutputEntry = null;
+        desiredPaused = true;
+        enginePropertyCache.Clear();
+        CancelPendingSeek();
+        Safe(() => Engine.Command("stop"));
+        Safe(() => Engine.Set("pause", "yes"));
+        Error = "队列中的文件暂时无法播放。请检查媒体位置后重试。";
+        Failed?.Invoke(Error);
+        Changed?.Invoke();
+    }
+    // MPV_EVENT_QUEUE_OVERFLOW: libmpv dropped events, possibly including the
+    // END_FILE/PLAYBACK_RESTART that would clear the preparing state. Rebuild
+    // the managed view from the live core instead of waiting for them.
+    void ReconcileAfterOverflow()
+    {
+        Diagnostics.TracePlayback("native event queue overflow", Current?.Id ?? "", playbackGeneration);
+        if (Current == null || queueAccessStopped) { loading = false; awaitingOutputEntry = readyOutputEntry = null; return; }
+        enginePropertyCache.Clear();
+        if (Engine.Get("idle-active") == "yes")
+        {
+            awaitingOutputEntry = readyOutputEntry = null;
+            loading = false;
+            // A lost END_FILE must still let the staged window continue.
+            if (Session.Index >= 0 && Session.Index < nativeQueue.Count) stagedEndedIndex = Session.Index;
+            return;
+        }
+        if (!TryNativeEntry(out long live) || !nativeOccurrences.TryGetValue(live, out int logical))
+        {
+            awaitingOutputEntry = readyOutputEntry = null;
+            loading = false;
+            return;
+        }
+        if (live != currentEntry) FileLoaded(logical);
+        // If the core is already presenting this entry, its restart event may
+        // have been among the dropped ones. Otherwise it is still to come.
+        bool presenting = double.TryParse(Engine.Get("time-pos"), NumberStyles.Float, CultureInfo.InvariantCulture, out double position) && double.IsFinite(position);
+        if (!presenting) return;
+        if (awaitingOutputEntry == live) { readyOutputEntry = live; ApplyReadyOutput(); }
+        else loading = false;
     }
     void FileLoaded(int index)
     {
@@ -666,6 +805,7 @@ public sealed partial class Playback : IDisposable
         Safe(() => Engine.Set("audio-delay", candidate.AudioDelay));
         TrackChanged();
         EnsureSuccessors(Session.Index);
+        ApplyRepeatPolicy();
         Changed?.Invoke();
     }
     static void Safe(Action a)
@@ -855,23 +995,65 @@ public sealed partial class Playback : IDisposable
         var history = session.History.Where(indexMap.ContainsKey).Select(i => indexMap[i]).ToList();
         StartQueue(list, restoredIndex, resume, history, positionOverride, paused, preparedFormat);
     }
+    // True while a saved queue exists but no native session has been built
+    // from it yet (startup before resume, after Clear, or after the breaker).
+    bool SessionDormant => Current == null || nativeQueue.Count == 0 || queueAccessStopped;
+
     public void Next(bool back = false)
     {
         CancelPendingSeek();
-        if (back && Session.History.Count > 0)
+        var session = Session;
+        bool dormant = SessionDormant;
+        int count = dormant ? session.Queue.Count : nativeQueue.Count;
+        if (count == 0) return;
+        // Drop history entries that no longer address this queue rather than
+        // failing on them forever.
+        while (session.History.Count > 0 && (session.History[^1] < 0 || session.History[^1] >= count))
+            session.History.RemoveAt(session.History.Count - 1);
+        if (back && session.History.Count > 0)
         {
-            int i = Session.History[^1];
-            Session.History.RemoveAt(Session.History.Count - 1);
-            navigatingBack = true;
-            SelectQueueIndex(i);
+            var savedHistory = session.History.ToList();
+            int i = session.History[^1];
+            session.History.RemoveAt(session.History.Count - 1);
+            try
+            {
+                if (dormant) StartSession(store.State.Active, false, logicalIndex: i);
+                else
+                {
+                    navigatingBack = true;
+                    SelectQueueIndex(i);
+                }
+            }
+            catch
+            {
+                // A failed open must not consume the user's history.
+                navigatingBack = false;
+                session.History = savedHistory;
+                throw;
+            }
+            return;
         }
-        else
+        int next = session.Index + (back ? -1 : 1);
+        if (next < 0 || next >= count)
         {
-            int next = Session.Index + (back ? -1 : 1);
-            if (next >= 0 && next < nativeQueue.Count) SelectQueueIndex(next);
-            else if (store.State.Repeat == "all" && nativeQueue.Count > 0) SelectQueueIndex(back ? nativeQueue.Count - 1 : 0);
-            else Engine.Command(back ? "playlist-prev" : "playlist-next", "weak");
+            if (store.State.Repeat == "all") next = back ? count - 1 : 0;
+            // Previous at the first item restarts it; Next at the end of a
+            // non-repeating queue is intentionally a quiet no-op.
+            else
+            {
+                if (back && !dormant) Seek(0);
+                return;
+            }
         }
+        if (!dormant)
+        {
+            SelectQueueIndex(next);
+            return;
+        }
+        var previousHistory = session.History.ToList();
+        if (!back && session.Index >= 0 && session.Index < count) session.History.Add(session.Index);
+        try { StartSession(store.State.Active, false, logicalIndex: next); }
+        catch { session.History = previousHistory; throw; }
     }
     public void AddSubtitle(string path, bool select = true, bool remember = true)
     {
