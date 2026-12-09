@@ -67,7 +67,9 @@ $found = [ordered]@{ 'src/LocalMedia.csproj' = $version }
 $m = [regex]::Match((Read-Utf8 'tools\installer.nsi'), '!define\s+APP_VERSION\s+"(?<v>[^"]+)"')
 $found['tools/installer.nsi (fallback)'] = $m.Groups['v'].Value
 # README: the line "<dang qian ban ben>: x.y.z" (Chinese "current version").
-$m = [regex]::Match((Read-Utf8 'README.md'), '当前版本\s*[:：]\s*\**v?(?<v>\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)')
+$currentVersionLabel = [string]::new([char[]]@(0x5F53, 0x524D, 0x7248, 0x672C))
+$fullWidthColon = [string][char]0xFF1A
+$m = [regex]::Match((Read-Utf8 'README.md'), ($currentVersionLabel + '\s*[:' + $fullWidthColon + ']\s*\**v?(?<v>\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)'))
 $found['README.md (current version line)'] = $m.Groups['v'].Value
 $m = [regex]::Match((Read-Utf8 'RELEASE_NOTES.md'), '(?m)^#\s+(?<v>\S+)')
 $found['RELEASE_NOTES.md (first heading)'] = $m.Groups['v'].Value
