@@ -109,6 +109,8 @@ public sealed partial class MainWindow
         Toggle("记录播放历史", "关闭后停止记录，已有历史会保留。", store.State.RecordHistory, value => store.State.RecordHistory = value);
         Row("备份与恢复", "保存媒体库、歌单、收藏、进度和设置；不包含媒体原文件。", ActionsFor(("导出备份", ExportSettingsBackup, 108), ("恢复备份", RestoreSettingsBackup, 108)), 224);
         Row("播放记录", "仅清除播放器记录，不改变文件、歌单或收藏。", ActionsFor(("清除历史", ClearPlayHistory, 108), ("清除进度", ClearResumeProgress, 108)), 224);
+        Row("清空播放记录", "清空两个播放队列、继续听/继续看和播放历史；媒体库、歌单、收藏和观看进度保留。", Action("清空播放记录", ClearAllSessions, 132));
+        Row("清空资料库", "移除全部记录、歌单、收藏、进度和媒体目录，回到首次使用状态；会先自动备份，媒体文件不受影响。", Action("清空资料库", ResetWholeLibrary, 132));
         string cache = Path.Combine(store.DirectoryPath, "cache");
         Label? cacheDetail = null;
         async void RefreshCacheSize()
@@ -123,7 +125,7 @@ public sealed partial class MainWindow
         }
         cacheDetail = Row("缓存", "正在计算…", Action("清理缓存", ClearCache), showDetail: true);
         RefreshCacheSize();
-        Row("数据位置", store.DirectoryPath, showDetail: true);
+        Row("数据位置", store.DirectoryPath, Action("打开数据文件夹", () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + store.DirectoryPath + "\"") { UseShellExecute = false }), 132), showDetail: true);
 
         Section("关于");
         Row("HARMOVUE", $"版本 {ProductVersionLabel}", Action("关于", AboutBrand), showDetail: true);
@@ -259,6 +261,9 @@ public sealed partial class MainWindow
             player.ApplySettings(); artwork.SetEnabled(store.State.ArtworkEnabled); volume.Value = Math.Clamp(store.State.Volume, 0, 100); UpdateWatchers(); ApplyAppearance();
             string snapshot = store.LastRestoreSnapshot is { } saved ? $"恢复前的数据已保存为 {Path.GetFileName(saved)}（数据位置文件夹内）。" : "";
             status.Text = (skippedReferences == 0 ? "恢复完成。" : $"恢复完成，已跳过 {skippedReferences} 条媒体类型不符的歌单或队列引用。") + snapshot;
+            if (RestoreHeldNetworkLocations > 0) status.Text += $"有 {RestoreHeldNetworkLocations} 个网络共享上的媒体目录已暂停，确认可访问后请在 设置 › 媒体目录 中点“启用”。";
+            messageUntil = DateTime.Now.AddSeconds(15);
+            ShowQuarantineNotice();
         }
         catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!shuttingDown) status.Text = "恢复失败：" + UserMessage(error); }
         finally { restoreWork = null; restoringLibrary = false; if (!shuttingDown && !IsDisposed) { main.Enabled = nav.Enabled = nowRail.Enabled = playerBar.Enabled = true; timer.Start(); RequestVideoFileCheck(force: true); } }
