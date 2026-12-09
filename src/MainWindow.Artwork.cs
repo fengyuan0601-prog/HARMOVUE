@@ -82,7 +82,7 @@ public sealed partial class MainWindow
     void ShowArtworkCredit(ArtworkCredit credit)
     {
         string description = string.Join(" · ", new[] { credit.Provider, credit.Author, credit.License }.Where(text => !string.IsNullOrWhiteSpace(text)));
-        using var dialog = new SettingsDialog("封面来源", description, new Size(500, 204), dpiFactor, Font, "打开来源");
+        using var dialog = new SettingsDialog("封面来源", description, new Size(500, 204), dpiFactor, BaseFont, "打开来源");
         if (dialog.ShowDialog(this) == DialogResult.OK)
             Process.Start(new ProcessStartInfo(credit.Source) { UseShellExecute = true });
     }

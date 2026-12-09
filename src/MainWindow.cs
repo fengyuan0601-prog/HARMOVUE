@@ -24,7 +24,15 @@ public sealed partial class MainWindow : Form
     readonly ArtworkCache artwork;
     readonly HashSet<Font> ownedFonts = new(ReferenceEqualityComparer.Instance);
     readonly Dictionary<(string Family, float Size, FontStyle Style), Font> sharedFonts = [];
-    Font OwnedFont(float size, FontStyle style = FontStyle.Regular) => OwnedFontExact(size * UiTheme.FontScale, style);
+    // Per-monitor V2: WinForms scales an explicit font by the window DPI over the
+    // system DPI when the control's window is created (and again on every DPI
+    // change). Fonts for controls without a window are therefore logical sizes;
+    // only paint-time fonts and fonts given to existing windows apply FontScale.
+    Font OwnedFont(float size, FontStyle style = FontStyle.Regular) => OwnedFontExact(size, style);
+    Font BaseFont => OwnedFontExact(10.5f, FontStyle.Regular);
+    Font FontFor(Control target, Font logical) => target.IsHandleCreated
+        ? OwnedFontExact((float)Math.Round(logical.Size * target.DeviceDpi / systemDpi, 2), logical.Style)
+        : logical;
     Font OwnedFontExact(float size, FontStyle style)
     {
         var key = (Font.FontFamily.Name, size, style);
@@ -307,9 +315,10 @@ public sealed partial class MainWindow : Form
         if (dpiReady && e.DeviceDpiNew != e.DeviceDpiOld) ApplyDpi(e.DeviceDpiNew);
     }
 
-    // The shell is laid out from dpiFactor and its fonts are point sizes that
-    // GDI converts at the system DPI. Moving to a screen with another scale
-    // rescales both, then rebuilds the page so cached layout is recomputed.
+    // The shell is laid out from dpiFactor; paint-time fonts are point sizes that
+    // GDI converts at the system DPI, so they follow FontScale. Moving to a screen
+    // with another scale rescales both, then rebuilds the page so cached layout is
+    // recomputed.
     void ApplyDpi(int dpi)
     {
         float next = dpi / 96f, layoutRatio = next / dpiFactor;
@@ -323,22 +332,13 @@ public sealed partial class MainWindow : Form
             if (!Contains(stage)) detached.Add(stage);
             if (fonts)
             {
-                var explicitFonts = new List<(Control Control, Font Font)>();
-                void Collect(Control control)
-                {
-                    foreach (Control child in control.Controls)
-                    {
-                        if (!ReferenceEquals(child.Font, control.Font)) explicitFonts.Add((child, child.Font));
-                        Collect(child);
-                    }
-                }
-                Collect(this);
-                foreach (var control in detached) { explicitFonts.Add((control, control.Font)); Collect(control); }
+                // Per-monitor V2: WinForms rescales every explicit control font itself: child
+                // windows on WM_DPICHANGED_BEFOREPARENT, reparented ones when they rejoin and
+                // controls without a window when it is created. Only paint-time fonts and
+                // fonts handed to existing windows follow FontScale (see OwnedFont).
                 UiTheme.FontScale = nextFontScale;
                 sharedFonts.Clear(); // Fonts in use stay owned and are disposed with the window.
-                Font = OwnedFontExact(10.5f * nextFontScale, FontStyle.Regular);
-                foreach (var (control, font) in explicitFonts)
-                    control.Font = OwnedFontExact((float)Math.Round(font.Size * fontRatio, 2), font.Style);
+                if (IsHandleCreated) Font = OwnedFontExact(10.5f * nextFontScale, FontStyle.Regular);
             }
             if (layout)
             {
@@ -899,7 +899,7 @@ public sealed partial class MainWindow : Form
     }
     void EditList(MediaList l)
     {
-        using var dialog = new Form { Icon = Brand.AppIcon(), Font = Font, Text = l.Name, AutoScaleMode = AutoScaleMode.None, Size = new Size((int)(620 * dpiFactor), (int)(560 * dpiFactor)), StartPosition = FormStartPosition.CenterParent, BackColor = BackColor, ForeColor = ForeColor };
+        using var dialog = new Form { Icon = Brand.AppIcon(), Font = BaseFont, Text = l.Name, AutoScaleMode = AutoScaleMode.None, Size = new Size((int)(620 * dpiFactor), (int)(560 * dpiFactor)), StartPosition = FormStartPosition.CenterParent, BackColor = BackColor, ForeColor = ForeColor };
         var list = new UiListBox { Dock = DockStyle.Fill, AllowDrop = true, BackColor = UiTheme.Surface, ForeColor = ForeColor };
         var availability = new GridFileAvailability(list);
         list.RowDetail = (index, row) =>
@@ -926,7 +926,7 @@ public sealed partial class MainWindow : Form
         Refresh();
         dialog.Padding = new Padding((int)(20 * dpiFactor));
         var buttons = new GlassFlowPanel { Dock = DockStyle.Bottom, Height = 96, Padding = new Padding(0, 12, 0, 0) };
-        var playError = new Label { Dock = DockStyle.Bottom, Height = 28, ForeColor = UiTheme.Warning, BackColor = BackColor, Font = Font, AutoEllipsis = true };
+        var playError = new Label { Dock = DockStyle.Bottom, Height = 28, ForeColor = UiTheme.Warning, BackColor = BackColor, Font = BaseFont, AutoEllipsis = true };
         string noun = l.Video ? "集合" : "歌单";
         int drag = -1; Point dragOrigin = Point.Empty;
         string dragToken = Guid.NewGuid().ToString("N"); const string dragFormat = "HARMOVUE.PlaylistRow";

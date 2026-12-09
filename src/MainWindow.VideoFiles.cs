@@ -65,12 +65,12 @@ public sealed partial class MainWindow
         if (shuttingDown || restoringLibrary || applyingDirectoryRenames != null) return;
         var missing = store.MissingVideos();
         using var dialog = new SettingsDialog("重新关联视频", "选择原记录，再选择同一影片的新位置。已入库的重复记录会合并。",
-            new Size(640, 430), dpiFactor, Font, "选择文件");
+            new Size(640, 430), dpiFactor, BaseFont, "选择文件");
         var filter = SettingsTextInput("");
         filter.Dock = DockStyle.Top;
         filter.PlaceholderText = "按片名或原路径搜索";
         filter.AccessibleName = "搜索缺失的视频";
-        var list = new SettingsChoiceList { Dock = DockStyle.Fill, Font = Font, AccessibleName = "缺失视频" };
+        var list = new SettingsChoiceList { Dock = DockStyle.Fill, Font = BaseFont, AccessibleName = "缺失视频" };
         var empty = Caption("暂无缺失视频", 11, UiTheme.Muted);
         empty.Dock = DockStyle.Fill;
         empty.TextAlign = ContentAlignment.MiddleCenter;

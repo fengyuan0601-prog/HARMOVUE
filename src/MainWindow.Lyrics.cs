@@ -13,7 +13,7 @@ public sealed partial class MainWindow
         if (media.Kind != "music") return;
         int P(int value) => (int)(value * dpiFactor);
         int height = Math.Clamp((int)(Screen.FromControl(this).WorkingArea.Height / dpiFactor) - 72, 360, 520);
-        using var dialog = new SettingsDialog("歌词", "搜索时向 LRCLIB 发送歌名和歌手。", new Size(640, height), dpiFactor, Font, "保存歌词");
+        using var dialog = new SettingsDialog("歌词", "搜索时向 LRCLIB 发送歌名和歌手。", new Size(640, height), dpiFactor, BaseFont, "保存歌词");
         using var lifetime = new CancellationTokenSource();
         var token = lifetime.Token;
         dialog.FormClosed += (_, _) => lifetime.Cancel();
@@ -53,11 +53,11 @@ public sealed partial class MainWindow
         var adjust = new UiButton { Text = "校准", Dock = DockStyle.Right, Width = P(68), Style = UiButtonStyle.Quiet, AccessibleName = "校准歌词时间" };
         var local = new UiButton { Text = "恢复本地歌词", Dock = DockStyle.Right, Width = P(118), Style = UiButtonStyle.Quiet, Visible = media.DownloadedLyrics != null };
         tools.Controls.AddRange([hint, adjust, local]);
-        var results = new SettingsChoiceList { Dock = DockStyle.Fill, AccessibleName = "可下载的歌词", Font = Font, Visible = false };
+        var results = new SettingsChoiceList { Dock = DockStyle.Fill, AccessibleName = "可下载的歌词", Font = BaseFont, Visible = false };
         var preview = new RichTextBox
         {
             Dock = DockStyle.Fill, ReadOnly = true, DetectUrls = false, BorderStyle = BorderStyle.None,
-            Font = Font, BackColor = UiTheme.Surface, ForeColor = UiTheme.Ink, AccessibleName = "歌词预览",
+            Font = BaseFont, BackColor = UiTheme.Surface, ForeColor = UiTheme.Ink, AccessibleName = "歌词预览",
             Margin = new Padding(0, P(8), 0, 0)
         };
         var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, TabIndex = 2 };
@@ -183,7 +183,7 @@ public sealed partial class MainWindow
 
     void AdjustLyricsTiming(Form owner, Media media)
     {
-        using var dialog = new SettingsDialog("歌词校准", "负数提前，正数延后，单位毫秒。", new Size(420, 248), dpiFactor, Font, "应用");
+        using var dialog = new SettingsDialog("歌词校准", "负数提前，正数延后，单位毫秒。", new Size(420, 248), dpiFactor, BaseFont, "应用");
         var time = new NumericUpDown
         {
             Width = (int)(160 * dpiFactor),

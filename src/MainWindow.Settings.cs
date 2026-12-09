@@ -173,8 +173,8 @@ public sealed partial class MainWindow
     // removes data, only an explicit click or Tab to the action does.
     bool ConfirmDestructive(string title, string description, string acceptText, IWin32Window? owner = null)
     {
-        using var dialog = new SettingsDialog(title, "", new Size(560, 260), dpiFactor, Font, acceptText);
-        dialog.Body.Controls.Add(new Label { Text = description, ForeColor = UiTheme.Ink, BackColor = UiTheme.Surface, Font = Font, Dock = DockStyle.Fill });
+        using var dialog = new SettingsDialog(title, "", new Size(560, 260), dpiFactor, BaseFont, acceptText);
+        dialog.Body.Controls.Add(new Label { Text = description, ForeColor = UiTheme.Ink, BackColor = UiTheme.Surface, Font = BaseFont, Dock = DockStyle.Fill });
         dialog.AcceptButton = null;
         dialog.Shown += (_, _) => (dialog.CancelButton as Control)?.Focus();
         return dialog.ShowDialog(owner ?? this) == DialogResult.OK;
@@ -271,7 +271,7 @@ public sealed partial class MainWindow
         catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!shuttingDown) status.Text = "恢复失败：" + UserMessage(error); }
         finally { restoreWork = null; restoringLibrary = false; if (!shuttingDown && !IsDisposed) { main.Enabled = nav.Enabled = nowRail.Enabled = playerBar.Enabled = true; timer.Start(); RequestVideoFileCheck(force: true); } }
     }
-    TextBox SettingsTextInput(string value) => new() { Text = value, BorderStyle = BorderStyle.FixedSingle, BackColor = UiTheme.Elevated, ForeColor = UiTheme.Ink, Font = Font };
+    TextBox SettingsTextInput(string value) => new() { Text = value, BorderStyle = BorderStyle.FixedSingle, BackColor = UiTheme.Elevated, ForeColor = UiTheme.Ink, Font = BaseFont };
     void SetAppearance(string value)
     {
         if (value is not ("dark" or "light")) return;
@@ -303,7 +303,7 @@ public sealed partial class MainWindow
     }
     void EditLanguagePreferences()
     {
-        using var dialog = new SettingsDialog("首选语言", "用逗号分隔语言代码，例如 zh, eng；越靠前优先级越高。", new Size(600, 360), dpiFactor, Font);
+        using var dialog = new SettingsDialog("首选语言", "用逗号分隔语言代码，例如 zh, eng；越靠前优先级越高。", new Size(600, 360), dpiFactor, BaseFont);
         var subtitles = SettingsTextInput(store.State.SubtitleLanguages); subtitles.AccessibleName = "字幕首选语言";
         var audio = SettingsTextInput(store.State.AudioLanguages); audio.AccessibleName = "音轨首选语言";
         AddDialogField(dialog.Body, "字幕", subtitles, 0); AddDialogField(dialog.Body, "音轨", audio, 78);
@@ -316,14 +316,14 @@ public sealed partial class MainWindow
     void AddDialogField(Panel host, string title, Control field, int top)
     {
         int P(float value) => (int)(value * dpiFactor);
-        var label = new Label { Text = title, ForeColor = UiTheme.Muted, Font = Font, AutoSize = false };
+        var label = new Label { Text = title, ForeColor = UiTheme.Muted, Font = BaseFont, AutoSize = false };
         host.Controls.Add(label); host.Controls.Add(field);
         void Arrange() { label.SetBounds(0, P(top), host.Width, P(26)); field.SetBounds(0, P(top + 30), host.Width, P(32)); }
         host.Resize += (_, _) => Arrange(); Arrange();
     }
     void EditShortcutPreferences()
     {
-        using var dialog = new SettingsDialog("键盘快捷键", "点击右侧输入框，再按下需要的按键或组合键。", new Size(600, 580), dpiFactor, Font);
+        using var dialog = new SettingsDialog("键盘快捷键", "点击右侧输入框，再按下需要的按键或组合键。", new Size(600, 580), dpiFactor, BaseFont);
         var inputs = new Dictionary<string, ShortcutCapture>();
         var rows = new List<Control>();
         void Populate(Dictionary<string, string> bindings)
@@ -333,15 +333,15 @@ public sealed partial class MainWindow
             foreach (var entry in bindings)
             {
                 var input = new ShortcutCapture(Enum.TryParse<Keys>(entry.Value, out var key) ? key : Keys.None) { AccessibleName = entry.Key };
-                var label = new Label { Text = entry.Key, ForeColor = UiTheme.Ink, TextAlign = ContentAlignment.MiddleLeft, Font = Font };
+                var label = new Label { Text = entry.Key, ForeColor = UiTheme.Ink, TextAlign = ContentAlignment.MiddleLeft, Font = BaseFont };
                 int row = index++; dialog.Body.Controls.Add(label); dialog.Body.Controls.Add(input); inputs.Add(entry.Key, input); rows.Add(label); rows.Add(input);
                 void Arrange() { if (input.IsDisposed) return; int y = (int)(row * 46 * dpiFactor); label.SetBounds(0, y, (int)(185 * dpiFactor), (int)(34 * dpiFactor)); input.SetBounds((int)(200 * dpiFactor), y, Math.Max(80, dialog.Body.Width - (int)(200 * dpiFactor)), (int)(34 * dpiFactor)); }
                 dialog.Body.Resize += (_, _) => Arrange(); Arrange();
             }
         }
         Populate(store.State.Shortcuts);
-        var error = new Label { ForeColor = UiTheme.Warning, Font = Font, Dock = DockStyle.Bottom, Height = (int)(32 * dpiFactor) };
-        var reset = new UiButton { Text = "恢复默认", AccessibleName = "恢复默认快捷键", Style = UiButtonStyle.Secondary, Font = Font };
+        var error = new Label { ForeColor = UiTheme.Warning, Font = BaseFont, Dock = DockStyle.Bottom, Height = (int)(32 * dpiFactor) };
+        var reset = new UiButton { Text = "恢复默认", AccessibleName = "恢复默认快捷键", Style = UiButtonStyle.Secondary, Font = BaseFont };
         var resetRow = new Panel { Dock = DockStyle.Bottom, Height = (int)(44 * dpiFactor), BackColor = dialog.Body.BackColor };
         resetRow.Controls.Add(reset); resetRow.Resize += (_, _) => reset.SetBounds(0, (int)(4 * dpiFactor), (int)(120 * dpiFactor), (int)(36 * dpiFactor));
         reset.Click += (_, _) => { Populate(new AppState().Shortcuts); error.Text = "已恢复默认快捷键，保存后生效。"; };
@@ -358,8 +358,8 @@ public sealed partial class MainWindow
     }
     string? ChooseSetting(string title, IEnumerable<Choice> options, string selected)
     {
-        using var dialog = new SettingsDialog(title, "", new Size(640, 460), dpiFactor, Font, "确定");
-        var list = new SettingsChoiceList { Dock = DockStyle.Fill, Font = Font, AccessibleName = title };
+        using var dialog = new SettingsDialog(title, "", new Size(640, 460), dpiFactor, BaseFont, "确定");
+        var list = new SettingsChoiceList { Dock = DockStyle.Fill, Font = BaseFont, AccessibleName = title };
         dialog.Body.Controls.Add(list);
         foreach (var option in options) { list.Items.Add(option); if (option.Id == selected) list.SelectedItem = option; }
         dialog.SaveButton.Enabled = list.SelectedIndex >= 0;
@@ -370,8 +370,8 @@ public sealed partial class MainWindow
     }
     string? PromptSetting(string description, string value)
     {
-        using var dialog = new SettingsDialog("编辑", "", new Size(620, 350), dpiFactor, Font, "确定");
-        var instructions = new TextBox { Text = description, ReadOnly = true, TabStop = false, Multiline = true, BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BackColor = UiTheme.Surface, ForeColor = UiTheme.Muted, Font = Font };
+        using var dialog = new SettingsDialog("编辑", "", new Size(620, 350), dpiFactor, BaseFont, "确定");
+        var instructions = new TextBox { Text = description, ReadOnly = true, TabStop = false, Multiline = true, BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BackColor = UiTheme.Surface, ForeColor = UiTheme.Muted, Font = BaseFont };
         var input = SettingsTextInput(value); input.Dock = DockStyle.Bottom;
         dialog.Body.Controls.Add(instructions); dialog.Body.Controls.Add(input);
         dialog.Shown += (_, _) => { input.Focus(); input.SelectAll(); };

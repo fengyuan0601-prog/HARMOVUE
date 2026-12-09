@@ -72,7 +72,7 @@ public sealed partial class MainWindow
     void ShowMediaDetails(Media m)
     {
         bool video = m.Kind == "video";
-        using var dialog = new SettingsDialog(video ? "视频详情" : "音乐详情", m.Title, new Size(620, 540), dpiFactor, Font, "关闭");
+        using var dialog = new SettingsDialog(video ? "视频详情" : "音乐详情", m.Title, new Size(620, 540), dpiFactor, BaseFont, "关闭");
         dialog.CancelButton = dialog.SaveButton;
         foreach (Control control in dialog.Controls) if (control is Panel footer && footer.Dock == DockStyle.Bottom)
                 foreach (Control button in footer.Controls) if (button != dialog.SaveButton) button.Visible = false;
@@ -107,7 +107,7 @@ public sealed partial class MainWindow
         var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoScroll = true, BackColor = UiTheme.Surface };
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, (int)(92 * dpiFactor)));
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        Label Cell(string text, Color color) => new() { Text = text, ForeColor = color, BackColor = UiTheme.Surface, Font = Font, AutoSize = false, Dock = DockStyle.Fill, Height = (int)(30 * dpiFactor), TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, Margin = Padding.Empty };
+        Label Cell(string text, Color color) => new() { Text = text, ForeColor = color, BackColor = UiTheme.Surface, Font = BaseFont, AutoSize = false, Dock = DockStyle.Fill, Height = (int)(30 * dpiFactor), TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, Margin = Padding.Empty };
         foreach (var (label, value) in rows)
         {
             table.RowStyles.Add(new RowStyle(SizeType.Absolute, (int)(30 * dpiFactor)));
@@ -175,7 +175,7 @@ public sealed partial class MainWindow
     void AddDialogRow(Panel host, string title, Control field, int top, int fieldWidth = 220)
     {
         int P(float value) => (int)(value * dpiFactor);
-        var label = new Label { Text = title, ForeColor = UiTheme.Ink, BackColor = UiTheme.Surface, Font = Font, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+        var label = new Label { Text = title, ForeColor = UiTheme.Ink, BackColor = UiTheme.Surface, Font = BaseFont, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
         host.Controls.Add(label); host.Controls.Add(field);
         void Arrange() { label.SetBounds(0, P(top), Math.Max(P(80), host.Width - P(fieldWidth) - P(16)), P(36)); field.SetBounds(host.Width - P(fieldWidth), P(top), P(fieldWidth), P(36)); }
         host.Resize += (_, _) => Arrange(); Arrange();
@@ -188,9 +188,9 @@ public sealed partial class MainWindow
             ShowNotice(PlaybackNotice, "当前是图形字幕，字体和字号由字幕本身决定；可在“同步调整”中校准时间。", NoticeLevel.Info, seconds: 8);
             return;
         }
-        using var dialog = new SettingsDialog("字幕外观", "默认保留 ASS/SSA 字幕自带的样式和字体。", new Size(560, 330), dpiFactor, Font);
-        var size = new SettingsStepper(store.State.SubtitleSize, 12, 120, 1, "", "字号", Font);
-        var position = new SettingsStepper(store.State.SubtitlePosition, 0, 100, 1, "%", "垂直位置", Font);
+        using var dialog = new SettingsDialog("字幕外观", "默认保留 ASS/SSA 字幕自带的样式和字体。", new Size(560, 330), dpiFactor, BaseFont);
+        var size = new SettingsStepper(store.State.SubtitleSize, 12, 120, 1, "", "字号", BaseFont);
+        var position = new SettingsStepper(store.State.SubtitlePosition, 0, 100, 1, "%", "垂直位置", BaseFont);
         var overrideAss = new SettingsToggle { Checked = store.State.OverrideAss, AccessibleName = "覆盖 ASS 字幕样式" };
         AddDialogRow(dialog.Body, "字号", size, 0);
         AddDialogRow(dialog.Body, "垂直位置（100 为底部）", position, 48);
@@ -231,8 +231,8 @@ public sealed partial class MainWindow
         if (value == "end") { player.StopAtEnd = true; player.StopAt = null; status.Text = item + "结束后停止。"; return; }
         if (value == "custom")
         {
-            using var dialog = new SettingsDialog("自定义定时", "", new Size(500, 220), dpiFactor, Font, "开始定时");
-            var minutes = new SettingsStepper(30, 1, 600, 5, " 分钟", "分钟数", Font);
+            using var dialog = new SettingsDialog("自定义定时", "", new Size(500, 220), dpiFactor, BaseFont, "开始定时");
+            var minutes = new SettingsStepper(30, 1, 600, 5, " 分钟", "分钟数", BaseFont);
             AddDialogRow(dialog.Body, "多少分钟后暂停", minutes, 0, 240);
             dialog.Shown += (_, _) => minutes.Focus();
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
@@ -248,9 +248,9 @@ public sealed partial class MainWindow
     string? PromptListName(string title, string value, bool videoList, MediaList? editing = null)
     {
         string noun = videoList ? "集合" : "歌单";
-        using var dialog = new SettingsDialog(title, "", new Size(560, 250), dpiFactor, Font, "确定");
+        using var dialog = new SettingsDialog(title, "", new Size(560, 250), dpiFactor, BaseFont, "确定");
         var input = SettingsTextInput(value); input.AccessibleName = noun + "名称"; input.MaxLength = 80;
-        var error = new Label { ForeColor = UiTheme.Warning, BackColor = UiTheme.Surface, Font = Font, AutoSize = false };
+        var error = new Label { ForeColor = UiTheme.Warning, BackColor = UiTheme.Surface, Font = BaseFont, AutoSize = false };
         AddDialogField(dialog.Body, noun + "名称", input, 0);
         dialog.Body.Controls.Add(error);
         void ArrangeError() => error.SetBounds(0, (int)(70 * dpiFactor), dialog.Body.Width, (int)(28 * dpiFactor));

@@ -144,7 +144,7 @@ public sealed partial class MainWindow
         var mini = new Form { Text = "HARMOVUE · 迷你播放器", FormBorderStyle = FormBorderStyle.Sizable, MaximizeBox = false,
             StartPosition = FormStartPosition.Manual, TopMost = true, AutoScaleMode = AutoScaleMode.Dpi,
             ClientSize = DesktopSize(410, 132), MinimumSize = DesktopSize(330, 155), BackColor = UiTheme.Surface,
-            ForeColor = UiTheme.Ink, Font = Font, Icon = Brand.AppIcon() };
+            ForeColor = UiTheme.Ink, Font = BaseFont, Icon = Brand.AppIcon() };
         musicMini = mini;
         var panel = new GlassCanvas { Dock = DockStyle.Fill, Material = GlassMaterial.Card, CornerRadius = (int)UiTheme.Corner.Panel };
         var cover = new CoverPictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = UiTheme.Elevated };
@@ -203,7 +203,7 @@ public sealed partial class MainWindow
         var mini = new Form { Text = "HARMOVUE · 迷你播放器", FormBorderStyle = FormBorderStyle.Sizable, MaximizeBox = false,
             StartPosition = FormStartPosition.Manual, TopMost = true, AutoScaleMode = AutoScaleMode.Dpi,
             ClientSize = DesktopSize(480, 352), MinimumSize = DesktopSize(340, 290), BackColor = UiTheme.Surface,
-            ForeColor = UiTheme.Ink, Font = Font, Icon = Brand.AppIcon() };
+            ForeColor = UiTheme.Ink, Font = BaseFont, Icon = Brand.AppIcon() };
         var panel = new GlassCanvas { Dock = DockStyle.Fill, Material = GlassMaterial.Card, CornerRadius = (int)UiTheme.Corner.Panel };
         var title = Caption(player.Current?.Title ?? "尚未播放", UiTheme.TypeScale.Body, bold: true);
         var clockLabel = Caption("00:00", UiTheme.TypeScale.Label, UiTheme.Muted);

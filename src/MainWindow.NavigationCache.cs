@@ -126,7 +126,7 @@ public sealed partial class MainWindow
     LibraryActionsCache CreateLibraryActions(bool music)
     {
         var panel = CreateActionsSurface();
-        panel.Font = Font;
+        panel.Font = BaseFont;
         panel.SuspendLayout();
         var tabs = new List<UiButton>();
         foreach (string label in music ? new[] { "歌曲", "专辑", "歌手", "文件夹" } : new[] { "全部视频", "文件夹" })
@@ -183,7 +183,7 @@ public sealed partial class MainWindow
             libraryEmptyCache.Remove(page);
             if (!cached.Control.IsDisposed) Release(cached.Control);
         }
-        var welcome = new GlassCanvas { Dock = DockStyle.Fill, Font = Font };
+        var welcome = new GlassCanvas { Dock = DockStyle.Fill, Font = BaseFont };
         content.Controls.Add(welcome); welcome.BringToFront();
         var arrange = AddLibraryEmptyState(welcome, page == "音乐库" ? "把喜欢的音乐，留在这里" : "把喜欢的影像，留在这里");
         libraryEmptyCache.Add(page, new(welcome, environment, arrange));
@@ -211,7 +211,7 @@ public sealed partial class MainWindow
         pill.AccessibleDescription = prefix + "：" + value;
         // Text is measured in device pixels; a pill not yet DPI-scaled is
         // still in logical units and is scaled with its toolbar later.
-        float device = DeviceDpi / 96f;
+        float device = (pill.IsHandleCreated ? pill.DeviceDpi : systemDpi) / 96f; // A pill without a window still has its logical font.
         float logical = TextRenderer.MeasureText(text, pill.Font).Width / device + 36;
         float scale = dpiReady && dpiScaled.Contains(pill) ? dpiFactor : 1;
         pill.Width = (int)(Math.Clamp(logical, 96, 260) * scale);

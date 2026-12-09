@@ -50,7 +50,7 @@ public sealed partial class MainWindow
             card.SetBounds(Math.Max(0, (host.ClientSize.Width - width) / 2), top, width, height);
             int inset = P(width >= P(840) ? 44 : 30);
             int leftWidth = twoColumns ? width - P(330) - inset : width - inset * 2;
-            heading.Font = shortCard ? compactHeadingFont : spaciousHeadingFont;
+            heading.Font = FontFor(heading, shortCard ? compactHeadingFont : spaciousHeadingFont);
             int headingTop = shortCard ? Math.Max(P(20), (height - P(126)) / 2) : P(94);
             heading.SetBounds(inset - P(2), headingTop, leftWidth, P(56));
             int actionsTop = headingTop + P(shortCard ? 82 : 90);

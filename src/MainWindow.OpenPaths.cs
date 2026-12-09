@@ -153,8 +153,8 @@ public sealed partial class MainWindow
 
     bool ConfirmAddRoot(string folder)
     {
-        using var dialog = new SettingsDialog("添加媒体目录", "", new Size(560, 250), dpiFactor, Font, "添加并扫描");
-        dialog.Body.Controls.Add(new Label { Text = $"把“{folder}”添加为媒体目录？\n\nHARMOVUE 会扫描并持续监听其中的影音文件，原文件只读。之后可在设置中暂停或移除。", ForeColor = UiTheme.Ink, BackColor = UiTheme.Surface, Font = Font, Dock = DockStyle.Fill });
+        using var dialog = new SettingsDialog("添加媒体目录", "", new Size(560, 250), dpiFactor, BaseFont, "添加并扫描");
+        dialog.Body.Controls.Add(new Label { Text = $"把“{folder}”添加为媒体目录？\n\nHARMOVUE 会扫描并持续监听其中的影音文件，原文件只读。之后可在设置中暂停或移除。", ForeColor = UiTheme.Ink, BackColor = UiTheme.Surface, Font = BaseFont, Dock = DockStyle.Fill });
         dialog.Shown += (_, _) => (dialog.CancelButton as Control)?.Focus();
         return dialog.ShowDialog(this) == DialogResult.OK;
     }

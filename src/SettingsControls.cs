@@ -112,9 +112,13 @@ sealed class SettingsActionGroup : GlassCanvas
 {
     readonly List<(Control Button, int Width)> buttons = [];
     public void Add(Control button, int width) { buttons.Add((button, width)); Controls.Add(button); }
-    protected override void OnResize(EventArgs e)
+    // DeviceDpi is the system DPI until the window exists, so lay out again once it
+    // does and whenever the DPI changes, not only on resize.
+    protected override void OnResize(EventArgs e) { base.OnResize(e); Arrange(); }
+    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Arrange(); }
+    protected override void OnDpiChangedAfterParent(EventArgs e) { base.OnDpiChangedAfterParent(e); Arrange(); }
+    void Arrange()
     {
-        base.OnResize(e);
         float scale = DeviceDpi / 96f; int x = 0;
         foreach (var entry in buttons)
         {
@@ -139,7 +143,7 @@ sealed class SettingsDialog : Form
         ClientSize = new Size(P(size.Width), P(size.Height)); BackColor = UiTheme.Surface; ForeColor = UiTheme.Ink;
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false; Padding = new Padding(P(28));
-        headingFont = new Font(font.FontFamily, UiTheme.TypeScale.Section * UiTheme.FontScale);
+        headingFont = new Font(font.FontFamily, UiTheme.TypeScale.Section);
         var header = new Panel { Dock = DockStyle.Top, Height = P(description.Length == 0 ? 54 : 88), BackColor = BackColor };
         var heading = new Label { Text = title, Font = headingFont, ForeColor = UiTheme.Ink, Dock = DockStyle.Top, Height = P(36) };
         var hint = new Label { Text = description, Font = font, ForeColor = UiTheme.Muted, Dock = DockStyle.Fill };

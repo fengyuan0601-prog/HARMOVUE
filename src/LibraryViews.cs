@@ -44,9 +44,9 @@ public sealed partial class MainWindow
 
     void AboutBrand()
     {
-        using var dialog = new SettingsDialog("关于 HARMOVUE", "音乐与视频，在同一个地方。", new Size(620, 448), dpiFactor, Font, "关闭");
+        using var dialog = new SettingsDialog("关于 HARMOVUE", "音乐与视频，在同一个地方。", new Size(620, 448), dpiFactor, BaseFont, "关闭");
         using var logo = Brand.Logo();
-        var details = new Label { Dock = DockStyle.Fill, Padding = new Padding(0, (int)(20 * dpiFactor), 0, 0), Font = Font, ForeColor = UiTheme.Muted,
+        var details = new Label { Dock = DockStyle.Fill, Padding = new Padding(0, (int)(20 * dpiFactor), 0, 0), Font = BaseFont, ForeColor = UiTheme.Muted,
             Text = $"{ProductVersionLabel} · by IDEORIN\nGPL-3.0-or-later\n\n使用 libmpv 与 FFmpeg（LGPL-3.0-or-later）\n第三方版权、完整许可与对应源码见下方入口" };
         var actions = new SettingsActionGroup { Dock = DockStyle.Bottom, Height = (int)(40 * dpiFactor) };
         void Open(string path) => Try(() => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true }));
