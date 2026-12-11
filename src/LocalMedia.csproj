@@ -9,7 +9,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <PathMap>$(MSBuildProjectDirectory)=/_/src</PathMap>
     <PlatformTarget>x64</PlatformTarget>
-    <Version>1.1.2</Version>
+    <Version>1.1.3</Version>
     <Product>HARMOVUE</Product>
     <Title>HARMOVUE</Title>
     <ApplicationIcon>..\brand\assets\icon\harmovue-app.ico</ApplicationIcon>
