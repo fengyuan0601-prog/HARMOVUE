@@ -1153,6 +1153,47 @@ public sealed partial class MainWindow : Form
             finally { completion.TrySetResult(); }
         }
     }
+
+    // One-time catch-up after an upgrade that changed how Matroska tags are
+    // read (Scanner.MatroskaTagsVersion). Watched folders are otherwise only
+    // rescanned when files change, so the refresh would never run. Folders
+    // without mkv/webm records are just marked; an offline folder waits for
+    // a later start without a warning.
+    bool matroskaRefreshStarted;
+    async Task RefreshMatroskaTags()
+    {
+        try
+        {
+            var stale = store.State.Roots.Where(r => !r.Paused && r.MatroskaTags < Scanner.MatroskaTagsVersion).ToArray();
+            if (stale.Length == 0) return;
+            string[] matroska = store.BrowsableMedia().Select(m => m.Path).Where(Scanner.IsMatroskaPath).ToArray();
+            static string Prefix(string root)
+            {
+                string prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+                return Path.EndsInDirectorySeparator(prefix) ? prefix : prefix + Path.DirectorySeparatorChar;
+            }
+            var pending = new List<Root>();
+            foreach (var r in stale)
+            {
+                string prefix = Prefix(r.Path);
+                if (matroska.Any(path => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))) pending.Add(r);
+                else r.MatroskaTags = Scanner.MatroskaTagsVersion;
+            }
+            if (pending.Count < stale.Length) store.SaveState();
+            foreach (var r in pending)
+            {
+                if (shuttingDown || restoringLibrary || scan != null || applyingDirectoryRenames != null || !store.State.Roots.Contains(r)) break;
+                using var probe = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                bool online;
+                try { online = await BackgroundPaths.DirectoryExistsAsync(r.Path, probe.Token); }
+                catch (OperationCanceledException) { online = false; }
+                if (!online) continue;
+                if (shuttingDown || restoringLibrary || scan != null || applyingDirectoryRenames != null) break;
+                await ScanRoot(r.Path, checkVideoFiles: false);
+            }
+        }
+        catch (Exception error) { try { Diagnostics.Log(store.DirectoryPath, error); } catch { } }
+    }
     CancellationTokenSource? applyingDirectoryRenames;
     void CancelScans() { scanGeneration++; scan?.Cancel(); applyingDirectoryRenames?.Cancel(); }
     async Task ScanAll(bool changedByWatcher = false, bool periodic = false)
@@ -1288,6 +1329,11 @@ public sealed partial class MainWindow : Form
         using var measurement = UiPerformance.Measure("tick_sync", page);
         if (scan != null && scanProgress.Take() is { } progress) status.Text = "扫描：" + Path.GetFileName(progress);
         if(++scanTicks%3000==0 && scan==null && store.State.PeriodicScan && !shuttingDown)_=ScanAll(periodic: !watcher.Due, changedByWatcher: watcher.Due);
+        if (!matroskaRefreshStarted && scanTicks >= 25 && scan == null && applyingDirectoryRenames == null && !shuttingDown && !restoringLibrary)
+        {
+            matroskaRefreshStarted = true;
+            _ = RefreshMatroskaTags();
+        }
         if (!shuttingDown && watcher.RequestRetry()) { status.Text = "部分目录监听暂不可用，正在重试。"; messageUntil = DateTime.Now.AddSeconds(4); }
         if (watcher.Due && scan == null && applyingDirectoryRenames == null && !shuttingDown) _ = ScanAll(changedByWatcher: true);
         if (Visible && (store.State.WatchFolders || store.State.PeriodicScan) && (page is "首页" or "视频库" or "收藏"))
