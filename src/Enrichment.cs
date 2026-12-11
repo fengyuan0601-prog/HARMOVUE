@@ -118,9 +118,49 @@ public static class Enrichment
                 using var tracks = System.Text.Json.JsonDocument.Parse(mpv.Get("track-list"));
                 bool video = tracks.RootElement.EnumerateArray().Any(t => t.GetProperty("type").GetString() == "video" && (!t.TryGetProperty("albumart", out var art) || !art.GetBoolean()));
                 m.Kind = video ? "video" : "music";
+                if (IsMatroska(mpv.Get("file-format"))) ApplyContainerTags(m, mpv.Get("metadata"));
                 return true;
             }, cancel);
         }
         finally { probeGate.Release(); }
+    }
+
+    // mpv's own Matroska/WebM demuxer reports "mkv" or "webm" (lavf: "matroska,webm").
+    internal static bool IsMatroska(string format) =>
+        format.Split(',', StringSplitOptions.TrimEntries).Any(part => part is "mkv" or "webm" or "matroska");
+
+    // Matroska tags as read by the playback core (the scanner leaves Matroska
+    // to the probe, see Scanner.Read). Only fields the file actually tags are
+    // set; anything missing keeps the scanner's value (file name as title).
+    internal static void ApplyContainerTags(Media m, string metadataJson)
+    {
+        Dictionary<string, string> tags;
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(metadataJson);
+            if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return;
+            tags = new(StringComparer.OrdinalIgnoreCase);
+            foreach (var property in document.RootElement.EnumerateObject())
+                if (property.Value.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(property.Value.GetString()))
+                    tags.TryAdd(property.Name, property.Value.GetString()!.Trim());
+        }
+        catch (System.Text.Json.JsonException) { return; }
+        string? Tag(params string[] names) => names.Select(name => tags.GetValueOrDefault(name)).FirstOrDefault(value => value != null);
+        static uint Leading(string? value)
+        {
+            if (value == null) return 0;
+            int digits = 0;
+            while (digits < value.Length && digits < 9 && char.IsAsciiDigit(value[digits])) digits++;
+            return digits > 0 ? uint.Parse(value.AsSpan(0, digits), System.Globalization.CultureInfo.InvariantCulture) : 0;
+        }
+        if (Tag("title") is { } title) m.Title = title;
+        // Repeated ARTIST tags arrive joined with ';'; use the scanner's " / ".
+        static string People(string value) => string.Join(" / ", value.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+        if (Tag("artist") is { } artist && People(artist) is { Length: > 0 } artists) m.Artist = artists;
+        if (Tag("album_artist", "albumartist") is { } albumArtist && People(albumArtist) is { Length: > 0 } albumArtists) m.AlbumArtist = albumArtists;
+        if (Tag("album") is { } album) m.Album = album;
+        if (Leading(Tag("track", "part_number")) is > 0 and var track) m.Track = track;
+        if (Leading(Tag("disc")) is > 0 and var disc) m.Disc = disc;
+        if (Leading(Tag("date", "year", "date_released")) is var year and >= 1000 and <= 9999) m.Year = year;
     }
 }

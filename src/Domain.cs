@@ -172,6 +172,10 @@ public sealed class Root
     {
         get; set;
     }
+    // Version of the Matroska tag reading this folder was last fully scanned
+    // with. Below Scanner.MatroskaTagsVersion, unchanged mkv/webm files are read
+    // once more (their tags used to be lost). Older versions keep it in Extra.
+    public int MatroskaTags { get; set; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 }
 // Values that end up in playback-core options or file paths. Persisted data
@@ -964,12 +968,18 @@ public static class Scanner
         try
         {
             using var f = TagLib.File.Create(path);
+            // TagLib's Matroska support is unreliable for this use: Performers is
+            // always null, ARTIST lands in AlbumArtists, ALBUM/DISC/DATE are not
+            // read and the codec reads as "und". Leave Matroska (mkv, webm) to the
+            // playback core probe, which reads both the stream properties and the
+            // tags (Enrichment.Probe), exactly as before for the stream fields.
+            if (f is TagLib.Matroska.File) { m.Kind = IsVideoPath(path) ? "video" : "music"; m.FormatNote = WavPackInfo.Describe(path); return m; }
             var t = f.Tag;
             var p = f.Properties;
             m.Title = string.IsNullOrWhiteSpace(t.Title) ? m.Title : t.Title;
-            m.Artist = string.Join(" / ", t.Performers);
+            m.Artist = string.Join(" / ", t.Performers ?? []);
             m.Album = t.Album ?? "";
-            m.AlbumArtist = string.Join(" / ", t.AlbumArtists);
+            m.AlbumArtist = string.Join(" / ", t.AlbumArtists ?? []);
             m.Disc = t.Disc;
             m.Track = t.Track;
             m.Year = t.Year;
@@ -1104,6 +1114,10 @@ public static class Scanner
         // State now (a newly added media folder) because scan batches never
         // serialize State themselves.
         store.SaveState();
+        // Matroska tags were lost before (TagLib); re-read this folder's mkv/webm
+        // once, through the normal changed-file path (scan fields only).
+        var rootEntry = store.State.Roots.FirstOrDefault(entry => SameFolder(entry.Path, root));
+        bool refreshMatroska = rootEntry != null && rootEntry.MatroskaTags < MatroskaTagsVersion;
         await Task.Run(() =>
         {
             // The user added or enabled this folder: restored records inside it
@@ -1165,7 +1179,7 @@ public static class Scanner
                         }
                         else if (Extensions.Contains(extension))
                         {
-                            if (known.TryGetValue(path, out var unchanged) && unchanged.ModifiedUtc == File.GetLastWriteTimeUtc(path) && unchanged.Size == new FileInfo(path).Length)
+                            if (known.TryGetValue(path, out var unchanged) && !(refreshMatroska && IsMatroskaPath(path)) && unchanged.ModifiedUtc == File.GetLastWriteTimeUtc(path) && unchanged.Size == new FileInfo(path).Length)
                             { progress.Report(path); continue; }
                             var m = Read(path);
                             bool tagsRead = m.Codec != "未知", opened = tagsRead && m.Kind != "video";
@@ -1187,6 +1201,26 @@ public static class Scanner
             }
             finally { if (!commitFailed) { if (batch.Count > 0) Flush(); else store.Upsert([]); } }
         }, cancel);
+        // Back on the caller's (UI) thread, only after the whole folder was scanned
+        // and committed; a canceled or failed scan retries the refresh next time.
+        if (refreshMatroska && rootEntry != null && store.State.Roots.Contains(rootEntry))
+        {
+            rootEntry.MatroskaTags = MatroskaTagsVersion;
+            store.SaveState();
+        }
+    }
+    internal const int MatroskaTagsVersion = 1;
+    internal static bool IsMatroskaPath(string path) =>
+        System.IO.Path.GetExtension(path) is { } extension
+        && (extension.Equals(".mkv", StringComparison.OrdinalIgnoreCase) || extension.Equals(".webm", StringComparison.OrdinalIgnoreCase));
+    static bool SameFolder(string a, string b)
+    {
+        try
+        {
+            return string.Equals(System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(a)),
+                System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(b)), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
     }
     public static string Natural(string s)
     {

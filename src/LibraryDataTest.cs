@@ -159,6 +159,28 @@ static class LibraryDataTest
         LyricsVideoLibraryTest.Run(data, Check);
         ArtworkAuditTest.Run(data, Check);
         DataSafetyTest.Run(data, Check);
+
+        // Matroska tags come from the playback core's metadata map (TagLib lost them).
+        var tagged = new Media { Title = "文件名", Artist = "", Album = "" };
+        Enrichment.ApplyContainerTags(tagged, """{"TITLE":"星河夜曲","Artist":"歌手A","ALBUM_ARTIST":"专辑歌手","album":"夜色","track":"3/12","DISC":"1/2","DATE":"2024-05-01","encoder":"x"}""");
+        Check(tagged is { Title: "星河夜曲", Artist: "歌手A", AlbumArtist: "专辑歌手", Album: "夜色", Track: 3, Disc: 1, Year: 2024 },
+            "Matroska tags fill title, artists, album, track, disc and year, case-insensitively");
+        var several = new Media { Artist = "旧", AlbumArtist = "旧" };
+        Enrichment.ApplyContainerTags(several, """{"ARTIST":"甲;乙;","ALBUM_ARTIST":";"}""");
+        Check(several is { Artist: "甲 / 乙", AlbumArtist: "旧" }, "Repeated Matroska artists use the scanner's separator and empty lists keep values");
+        var untagged = new Media { Title = "文件名", Artist = "", Track = 0 };
+        Enrichment.ApplyContainerTags(untagged, """{"title":"  ","DATE":"未知","track":"x"}""");
+        Enrichment.ApplyContainerTags(untagged, "not json");
+        Enrichment.ApplyContainerTags(untagged, "[]");
+        Check(untagged is { Title: "文件名", Artist: "", Track: 0, Year: 0 }, "Missing, blank or invalid Matroska tags keep the scanner's values");
+        Check(Enrichment.IsMatroska("mkv") && Enrichment.IsMatroska("webm") && Enrichment.IsMatroska("matroska,webm") && !Enrichment.IsMatroska("mov,mp4,m4a,3gp,3g2,mj2") && !Enrichment.IsMatroska(""),
+            "Only Matroska/WebM containers take tags from the playback core");
+        Check(Scanner.IsMatroskaPath(@"C:\a\b.MKV") && Scanner.IsMatroskaPath("x.webm") && !Scanner.IsMatroskaPath("x.mp4") && !Scanner.IsMatroskaPath("x.mka"),
+            "Matroska refresh applies to scanned mkv/webm files only");
+        var legacyRoot = JsonSerializer.Deserialize<Root>("""{"Path":"D:\\媒体","Paused":false,"Future":1}""")!;
+        string roundTrip = JsonSerializer.Serialize(legacyRoot);
+        Check(legacyRoot.MatroskaTags == 0 && roundTrip.Contains("\"Future\":1") && JsonSerializer.Deserialize<Root>(roundTrip)!.MatroskaTags == 0,
+            "A folder saved by an older version asks for one Matroska refresh and keeps unknown fields");
         results.Add("Data/file-service checks only; no GUI, physical audio or picture claim.");
         File.WriteAllLines(Path.Combine(data, "library-data-test.txt"), results);
     }

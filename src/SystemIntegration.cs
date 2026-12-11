@@ -326,8 +326,8 @@ public sealed class SystemIntegration : IDisposable
         string cache = Path.Combine(cacheDirectory, "smtc-" + key + ".jpg");
         if (File.Exists(cache)) return cache;
         using var tags = TagLib.File.Create(request.Path);
-        if (tags.Tag.Pictures.Length == 0 || !CoverIsCurrent(request)) return null;
-        byte[] bytes = tags.Tag.Pictures[0].Data.Data;
+        if (tags.Tag.Pictures is not { Length: > 0 } pictures || !CoverIsCurrent(request)) return null;
+        byte[] bytes = pictures[0].Data.Data;
         if (bytes.Length == 0 || bytes.Length > 16 * 1024 * 1024 || !CoverIsCurrent(request)) return null;
         byte[]? thumbnail = SystemThumbnail(bytes, 512);
         if (thumbnail == null || !CoverIsCurrent(request) || !MediaCache.TryWrite(cacheDirectory, cache, thumbnail)) return null;

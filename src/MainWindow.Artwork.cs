@@ -34,7 +34,7 @@ public sealed partial class MainWindow
             try
             {
                 using var file = TagLib.File.Create(source.Path);
-                var picture = file.Tag.Pictures.FirstOrDefault();
+                var picture = file.Tag.Pictures?.FirstOrDefault();
                 if (picture != null) return TryCoverBytes(picture.Data.Data);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or TagLib.CorruptFileException or TagLib.UnsupportedFormatException) { }
