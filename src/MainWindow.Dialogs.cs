@@ -47,9 +47,20 @@ public sealed partial class MainWindow
         {
             if (label.IsDisposed) return;
             int used = prefix.Length == 0 ? 0 : TextRenderer.MeasureText(prefix, label.Font, Size.Empty, TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
-            label.Text = prefix + MiddleEllipsis(path, label.Font, Math.Max(0, label.ClientSize.Width - used - (int)(12 * label.DeviceDpi / 96f)));
+            string text = prefix + MiddleEllipsis(path, label.Font, Math.Max(0, label.ClientSize.Width - used - (int)(12 * label.DeviceDpi / 96f)));
+            if (text != label.Text) label.Text = text;
         }
-        label.Resize += (_, _) => Fit();
+        // Changing Text inside a table cell's resize re-enters the table's
+        // layout and can leave the label at its default width ("…kv"), so the
+        // text is refitted after the layout pass that resized it.
+        bool queued = false;
+        label.Resize += (_, _) =>
+        {
+            if (!label.IsHandleCreated) { Fit(); return; }
+            if (queued) return;
+            queued = true;
+            label.BeginInvoke(() => { queued = false; Fit(); });
+        };
         Fit();
     }
 
