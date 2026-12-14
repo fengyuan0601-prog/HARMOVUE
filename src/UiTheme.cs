@@ -79,6 +79,8 @@ static class UiTheme
     public static Color Ink => Current.Ink;
     public static Color Muted => Current.Muted;
     public static Color Accent => Current.Accent;
+    // Reserve sea-glass for active controls and playback.
+    public static Color Signal => highContrast ? Sys(SystemColors.Highlight) : IsLight ? Color.FromArgb(0, 92, 91) : Color.FromArgb(119, 231, 212);
     public static Color AccentSoft => Current.AccentSoft;
     public static Color CaptionBackground => Current.Caption;
     public static Color Warning => Current.Warning;
@@ -385,7 +387,7 @@ static class UiTheme
         // One continuous reflection on the same path in both themes. A second
         // dark outline made light glass look etched rather than transparent.
         using var reflection = new LinearGradientBrush(bounds, Color.White, Color.White, 125f);
-        int A(int value) => (int)((prominent ? value : value * .7f) * Math.Clamp(opacity, 0, 1));
+        int A(int value) => (int)(value * (IsLight ? .85f : .42f) * (prominent ? 1 : .66f) * Math.Clamp(opacity, 0, 1));
         reflection.InterpolationColors = new ColorBlend
         {
             Positions = [0f, .20f, .48f, .76f, 1f],
@@ -520,19 +522,24 @@ sealed class UiButton : Button
         var g = e.Graphics;
         // Button invalidations can invoke OnPaint without another background
         // pass. Always replace this control's pixels before drawing its face.
-        GlassCanvas.PaintParent(this, g);
+        if (Parent is SurfacePanel { SolidSurface: true } shell) g.Clear(shell.BackColor);
+        else GlassCanvas.PaintParent(this, g);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         float s = DeviceDpi / 96f;
         g.CompositingMode = CompositingMode.SourceOver;
         // The face leaves room for the shared focus ring and its gap.
         float inset = UiTheme.FocusInset(s);
         var bounds = new RectangleF(inset, inset, Math.Max(1, Width - 2 * inset), Math.Max(1, Height - 2 * inset));
-        float radius = Style switch { UiButtonStyle.Navigation => 19 * s, UiButtonStyle.Quiet => UiTheme.Corner.Card * s, _ => bounds.Height / 2f };
+        float radius = Style switch
+        {
+            UiButtonStyle.Navigation => 15 * s,
+            UiButtonStyle.Circle => bounds.Height / 2f,
+            _ => Math.Min(bounds.Height / 2f, 10 * s)
+        };
         using var path = UiTheme.Round(bounds, radius);
         bool primary = Style is UiButtonStyle.Primary or UiButtonStyle.Circle;
         bool enabled = Enabled;
         bool active = enabled && (Selected || hot || pressed) || selectionAmount > .001;
-        float motionOpacity = Style is UiButtonStyle.Navigation or UiButtonStyle.Tab && !hot && !pressed ? (float)selectionAmount : 1f;
         bool highContrast = UiTheme.HighContrast;
         if (highContrast)
         {
@@ -549,29 +556,42 @@ sealed class UiButton : Button
         }
         else if (primary)
         {
-            Color top = UiTheme.IsLight ? Color.FromArgb(pressed ? 28 : hot ? 60 : 48, pressed ? 32 : hot ? 65 : 53, pressed ? 37 : hot ? 72 : 60) : pressed ? Color.FromArgb(213, 220, 227) : Color.FromArgb(248, 250, 252);
-            Color bottom = UiTheme.IsLight ? Color.FromArgb(31, 36, 43) : hot ? Color.FromArgb(239, 243, 247) : Color.FromArgb(226, 232, 238);
+            Color top = UiTheme.IsLight ? Color.FromArgb(0, 96, 93) : Color.FromArgb(148, 242, 221);
+            Color bottom = UiTheme.IsLight ? Color.FromArgb(0, 74, 75) : Color.FromArgb(99, 213, 204);
+            if (pressed) top = bottom;
+            else if (hot) bottom = top;
             using var fill = new LinearGradientBrush(bounds, top, bottom, LinearGradientMode.Vertical);
             g.FillPath(fill, path);
             UiTheme.GlassRim(g, bounds, radius, true, s);
         }
+        else if (Style is UiButtonStyle.Navigation or UiButtonStyle.Tab)
+        {
+            if (hot || pressed || Style == UiButtonStyle.Navigation && selectionAmount > 0)
+            {
+                var tint = UiTheme.IsLight ? Color.Black : Color.White;
+                using var fill = new SolidBrush(Selected ? Color.FromArgb(pressed ? 48 : 33, UiTheme.Signal)
+                    : Color.FromArgb(pressed ? 26 : hot ? 16 : (int)(16 * selectionAmount), tint));
+                g.FillPath(fill, path);
+            }
+            if (selectionAmount > 0 && Style == UiButtonStyle.Tab)
+            {
+                float line = Math.Min(42 * s, bounds.Width * .60f) * (float)selectionAmount;
+                using var bar = new Pen(UiTheme.Signal, 2.5f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLine(bar, (Width - line) / 2, bounds.Bottom - s, (Width + line) / 2, bounds.Bottom - s);
+            }
+        }
         else if (Style == UiButtonStyle.Secondary || active)
         {
-            float opacity = enabled ? motionOpacity : motionOpacity * .45f;
-            UiTheme.GlassPlate(g, bounds, radius, enabled && (Selected || hot), s, opacity);
-            if (selectionAmount > .001)
-            {
-                using var selection = new SolidBrush(UiTheme.IsLight ? Color.FromArgb((int)((Style == UiButtonStyle.Tab ? 18 : 14) * selectionAmount), 44, 51, 59) : Color.FromArgb((int)((Style == UiButtonStyle.Tab ? 28 : 21) * selectionAmount), 240, 243, 247));
-                g.FillPath(selection, path);
-            }
-            if (pressed) { using var shade = new SolidBrush(Color.FromArgb(25, 0, 0, 0)); g.FillPath(shade, path); }
-            if (selectionAmount > .001 || pressed) UiTheme.GlassRim(g, bounds, radius, Selected || hot, s, opacity);
+            using var fill = new SolidBrush(Selected ? Color.FromArgb(32, UiTheme.Signal)
+                : Color.FromArgb(!enabled ? 7 : pressed ? 37 : hot ? 28 : 16, UiTheme.IsLight ? Color.Black : Color.White));
+            g.FillPath(fill, path);
         }
         Color ink = !enabled ? UiTheme.Disabled : Style switch
         {
             UiButtonStyle.Primary or UiButtonStyle.Circle => UiTheme.PrimaryInk,
-            UiButtonStyle.Navigation => selected || hot ? UiTheme.Ink : UiTheme.Muted,
-            UiButtonStyle.Quiet or UiButtonStyle.Tab when selected || hot => UiTheme.Ink,
+            _ when selected => UiTheme.Signal,
+            UiButtonStyle.Navigation => hot ? UiTheme.Ink : UiTheme.Muted,
+            UiButtonStyle.Quiet or UiButtonStyle.Tab when hot => UiTheme.Ink,
             UiButtonStyle.Tab => UiTheme.Muted,
             _ => UiTheme.Resolve(ForeColor)
         };
@@ -644,23 +664,13 @@ sealed class SurfacePanel : Panel
 
 sealed class UiComboBox : ComboBox
 {
-    bool layered = OperatingSystem.IsWindowsVersionAtLeast(6, 2);
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    static extern bool SetLayeredWindowAttributes(nint window, uint colorKey, byte alpha, uint flags);
-    protected override CreateParams CreateParams
-    {
-        get { var parameters = base.CreateParams; if (layered) parameters.ExStyle |= 0x00080000; return parameters; }
-    }
-    protected override void CreateHandle()
-    {
-        try { base.CreateHandle(); }
-        catch (Win32Exception) when (layered) { layered = false; base.CreateHandle(); }
-    }
+    readonly NativeChildLayer layer = new();
+    protected override CreateParams CreateParams => layer.Configure(base.CreateParams);
+    protected override void CreateHandle() => layer.Create(base.CreateHandle);
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        if (layered && !SetLayeredWindowAttributes(Handle, 0, 255, 2)) { layered = false; RecreateHandle(); }
+        layer.Activate(Handle, RecreateHandle);
     }
     public UiComboBox()
     {
@@ -824,89 +834,121 @@ sealed class CoverPictureBox : PictureBox
     protected override void OnPaint(PaintEventArgs e) { using var scope = UiTheme.OverlayScope(this); base.OnPaint(e); }
 }
 
-sealed record MediaRow(Media Media, string Detail = "", int Ordinal = 0) { public override string ToString() => Media.Title; }
+readonly record struct MediaRow(Media? Media, int Ordinal)
+{
+    public string Detail => Media is not { } m ? "" : m.Kind == "music" ? m.Artist : m.Category;
+    public override string ToString() => Media?.Title ?? "文件已缺失的记录";
+}
 
-sealed class UiListBox : ListBox
+// One shared virtual row for playlists, the queue preview and favorites.
+// Never resolve offscreen files or give the native control every track title.
+sealed class TrackList : GlassDataGridView
 {
     Font? secondary;
-    NativeTintSurface? rowSurface;
-    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
-    internal Func<int, MediaRow, string>? RowDetail { get; set; }
-    public UiListBox() { BackColor = UiTheme.Surface; ForeColor = UiTheme.Ink; BorderStyle = BorderStyle.None; IntegralHeight = false; DrawMode = DrawMode.OwnerDrawFixed; ItemHeight = 54; }
-    protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); ItemHeight = (int)(54 * DeviceDpi / 96f); }
-    protected override void WndProc(ref Message m)
+    internal Func<int, MediaRow> Read = _ => default;
+    internal Func<int, MediaRow, string>? RowDetail;
+    internal int PlayingOrdinal;
+    internal Action<int>? MoveSelection;
+    internal Action? ActivateSelection, RemoveSelection;
+    internal int SelectedIndex => CurrentCellAddress.Y;
+    internal MediaRow SelectedItem => ReadAt(SelectedIndex);
+    MediaRow ReadAt(int index) => (uint)index < (uint)RowCount ? Read(index) : default;
+
+    public TrackList()
     {
-        base.WndProc(ref m);
-        if (m.Msg == 0x000F && IsHandleCreated && !IsDisposed)
-        {
-            // A far-offscreen LB_GETITEMRECT can return unusable coordinates.
-            // In an owner-drawn fixed-height list, derive only the empty area
-            // from the visible top row; never paint over already drawn items.
-            int bottom = (int)Math.Min(ClientSize.Height, Math.Max(0L, ((long)Items.Count - TopIndex) * ItemHeight));
-            if (bottom < ClientSize.Height)
-            {
-                using var graphics = Graphics.FromHwnd(Handle);
-                graphics.SetClip(new Rectangle(0, bottom, ClientSize.Width, ClientSize.Height - bottom));
-                GlassCanvas.PaintParent(this, graphics);
-            }
-        }
+        DoubleBuffered = VirtualMode = ReadOnly = true;
+        AllowUserToAddRows = AllowUserToDeleteRows = AllowUserToResizeRows = MultiSelect = false;
+        ColumnHeadersVisible = RowHeadersVisible = false;
+        SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+        BorderStyle = BorderStyle.None; CellBorderStyle = DataGridViewCellBorderStyle.None;
+        BackgroundColor = UiTheme.Surface; ForeColor = UiTheme.Ink;
+        ScrollBars = ScrollBars.Vertical;
+        Columns.Add(new GlassGridTextColumn { HeaderText = "曲目", SortMode = DataGridViewColumnSortMode.NotSortable, AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill });
+        RowTemplate.Height = (int)(54 * DeviceDpi / 96f);
+        CellValueNeeded += (_, e) => e.Value = ReadAt(e.RowIndex).ToString();
+        CellMouseDoubleClick += (_, e) => { if (e.RowIndex >= 0 && e.Button == MouseButtons.Left) ActivateSelection?.Invoke(); };
     }
-    protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); secondary?.Dispose(); secondary = new Font(Font.FontFamily, Math.Max(8, Font.Size - 1)); }
-    protected override void OnDrawItem(DrawItemEventArgs e)
+
+    internal void SelectRow(int index)
     {
-        if (e.Index < 0 || e.Index >= Items.Count) return;
+        CurrentCell = (uint)index < (uint)RowCount ? Rows[index].Cells[0] : null;
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        switch (keyData)
+        {
+            case Keys.Enter when ActivateSelection != null: ActivateSelection(); break;
+            case Keys.Delete when RemoveSelection != null: RemoveSelection(); break;
+            case Keys.Alt | Keys.Up when MoveSelection != null: MoveSelection(-1); break;
+            case Keys.Alt | Keys.Down when MoveSelection != null: MoveSelection(1); break;
+            case Keys.Home: SelectRow(0); break;
+            case Keys.End: SelectRow(RowCount - 1); break;
+            default: return base.ProcessCmdKey(ref msg, keyData);
+        }
+        return true;
+    }
+
+    protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); secondary?.Dispose(); secondary = null; }
+    protected override void OnCellPainting(DataGridViewCellPaintingEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.Graphics == null) { base.OnCellPainting(e); return; }
         using var measurement = UiPerformance.MeasurePaint("paint_queue_item");
-        // A single bounded scratch row, reused rather than one bitmap per item.
-        // Render text/fills offscreen and submit once to the DWM-backed HWND.
-        var size = e.Bounds.Size;
-        if (size.Width > 0 && size.Height > 0 && (long)size.Width * size.Height * 4 <= 4L * 1024 * 1024)
+        var g = e.Graphics; var before = g.Save();
+        try
         {
-            if (rowSurface?.Image.Size != size)
-            {
-                rowSurface?.Dispose(); rowSurface = NativeTintSurface.TryCreate(size);
-                rowSurface?.Image.SetResolution(DeviceDpi, DeviceDpi);
-            }
-            if (rowSurface != null)
-            {
-                using (var paint = Graphics.FromImage(rowSurface.Image))
-                {
-                    PaintRow(paint, new Rectangle(Point.Empty, size), e.Index, e.State);
-                    paint.Flush(FlushIntention.Sync);
-                }
-                var state = e.Graphics.Save();
-                try
-                {
-                    e.Graphics.SetClip(e.Bounds, CombineMode.Intersect);
-                    e.Graphics.TranslateTransform(e.Bounds.X, e.Bounds.Y);
-                    e.Graphics.CompositingMode = CompositingMode.SourceCopy;
-                    if (!rowSurface.TryPaint(e.Graphics, Point.Empty)) e.Graphics.DrawImageUnscaled(rowSurface.Image, 0, 0);
-                }
-                finally { e.Graphics.Restore(state); }
-                return;
-            }
+            g.SetClip(e.ClipBounds, CombineMode.Intersect);
+            PaintRow(g, e.CellBounds, e.RowIndex, (e.State & DataGridViewElementStates.Selected) != 0);
+            e.Handled = true;
         }
-        PaintRow(e.Graphics, e.Bounds, e.Index, e.State);
+        finally { g.Restore(before); }
     }
-    void PaintRow(Graphics g, Rectangle bounds, int index, DrawItemState state)
+    void PaintRow(Graphics g, Rectangle bounds, int index, bool selected)
     {
         float s = DeviceDpi / 96f; g.SmoothingMode = SmoothingMode.AntiAlias;
-        bool selected = (state & DrawItemState.Selected) != 0;
-        using (var brush = new SolidBrush(BackColor)) g.FillRectangle(brush, bounds);
-        if (selected) { using var fill = new SolidBrush(UiTheme.AccentSoft); using var path = UiTheme.Round(Rectangle.Inflate(bounds, -(int)(3 * s), -(int)(3 * s)), 7 * s); g.FillPath(fill, path); }
-        var row = Items[index] as MediaRow;
-        string text = Items[index].ToString() ?? "", detail = row == null ? "" : RowDetail?.Invoke(index, row) ?? row.Detail;
+        g.FillRectangle(UiTheme.SharedBrush(BackgroundColor), bounds);
+        if (selected)
+        {
+            using var path = UiTheme.Round(Rectangle.Inflate(bounds, -(int)(3 * s), -(int)(3 * s)), 7 * s);
+            g.FillPath(UiTheme.SharedBrush(UiTheme.AccentSoft), path);
+            if (Focused && ShowFocusCues)
+            {
+                float inset = UiTheme.FocusInset(s) + 2 * s;
+                UiTheme.FocusRing(g, RectangleF.Inflate(bounds, -inset, -inset), 7 * s, s);
+            }
+        }
+        secondary ??= new Font(Font.FontFamily, Math.Max(8, Font.Size - 1));
+        var row = ReadAt(index);
+        string text = row.ToString(), detail = row.Media == null ? "" : RowDetail?.Invoke(index, row) ?? row.Detail;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         using var format = new StringFormat { LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-        void Draw(string value, Font font, Rectangle bounds, Color color, bool center = false)
+        void Draw(string value, Font font, Rectangle area, Color color, StringAlignment alignment = StringAlignment.Near)
         {
-            format.Alignment = center ? StringAlignment.Center : StringAlignment.Near;
-            using var ink = new SolidBrush(color); g.DrawString(value, font, ink, bounds, format);
+            format.Alignment = alignment;
+            g.DrawString(value, font, UiTheme.SharedBrush(color), area, format);
         }
-        var numberBounds = new Rectangle(bounds.X, bounds.Y, (int)(38 * s), bounds.Height);
-        Draw((row?.Ordinal > 0 ? row.Ordinal : index + 1).ToString("00"), secondary ?? Font, numberBounds, selected ? UiTheme.SelectionInk : UiTheme.Muted, center: true);
-        int top = bounds.Y + (int)((detail.Length > 0 ? 8 : 17) * s), left = bounds.X + (int)(42 * s);
-        Draw(text, Font, new Rectangle(left, top, Math.Max(0, bounds.Width - (int)(52 * s)), (int)(23 * s)), selected ? UiTheme.SelectionInk : ForeColor);
-        if (detail.Length > 0) Draw(detail, secondary ?? Font, new Rectangle(left, bounds.Y + (int)(30 * s), Math.Max(0, bounds.Width - (int)(52 * s)), (int)(19 * s)), selected && UiTheme.HighContrast ? UiTheme.SelectionInk : UiTheme.Muted);
+        bool playing = PlayingOrdinal > 0 && row.Ordinal == PlayingOrdinal && !UiTheme.HighContrast;
+        if (playing) g.FillRectangle(UiTheme.SharedBrush(UiTheme.Signal), bounds.X + 4 * s, bounds.Y + 14 * s, 2.5f * s, bounds.Height - 28 * s);
+        int ordinal = row.Ordinal > 0 ? row.Ordinal : index + 1;
+        int numberWidth = (int)((ordinal >= 10000 ? 62 : ordinal >= 1000 ? 50 : 38) * s);
+        var minor = selected && UiTheme.HighContrast ? UiTheme.SelectionInk : UiTheme.Muted;
+        Draw(ordinal.ToString("00"), secondary ?? Font, new(bounds.X, bounds.Y, numberWidth, bounds.Height),
+            selected ? UiTheme.SelectionInk : UiTheme.Muted, StringAlignment.Center);
+        int left = bounds.X + numberWidth + (int)(4 * s), right = bounds.Right - (int)(12 * s);
+        if (row.Media != null)
+        {
+            string duration = MainWindow.DurationText(row.Media.Duration);
+            int width = (int)(Math.Max(50, duration.Length * 9) * s);
+            if (right - left > width + 104 * s)
+            {
+                Draw(duration, secondary ?? Font, new(right - width, bounds.Y, width, bounds.Height), minor, StringAlignment.Far);
+                right -= width + (int)(10 * s);
+            }
+            else detail = detail.Length > 0 ? $"{duration} · {detail}" : duration;
+        }
+        int top = bounds.Y + (int)((detail.Length > 0 ? 8 : 17) * s), room = Math.Max(0, right - left);
+        Draw(text, Font, new(left, top, room, (int)(23 * s)), playing ? UiTheme.Signal : selected ? UiTheme.SelectionInk : ForeColor);
+        if (detail.Length > 0) Draw(detail, secondary ?? Font, new(left, bounds.Y + (int)(30 * s), room, (int)(19 * s)), minor);
     }
-    protected override void Dispose(bool disposing) { if (disposing) { secondary?.Dispose(); rowSurface?.Dispose(); rowSurface = null; } base.Dispose(disposing); }
+    protected override void Dispose(bool disposing) { if (disposing) secondary?.Dispose(); base.Dispose(disposing); }
 }

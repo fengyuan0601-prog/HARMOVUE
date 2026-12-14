@@ -7,7 +7,7 @@ namespace LocalMedia;
 
 // Synchronised lyrics drawn straight onto the page's glass: the background
 // comes from GlassCanvas.PaintParent (no opaque plate), text uses GDI+ so
-// it stays crisp on Acrylic. Only line changes animate (about ten frames).
+// it stays crisp on Acrylic. Present each scroll frame in one operation.
 sealed class ImmersiveLyrics : Control
 {
     readonly System.Windows.Forms.Timer motion = new() { Interval = UiTheme.Durations.Frame };
@@ -23,8 +23,7 @@ sealed class ImmersiveLyrics : Control
     public ImmersiveLyrics()
     {
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable | ControlStyles.SupportsTransparentBackColor, true);
-        SetStyle(ControlStyles.OptimizedDoubleBuffer, false);
-        DoubleBuffered = false;
+        DoubleBuffered = true;
         BackColor = Color.Transparent;
         TabStop = true;
         AccessibleName = "同步歌词";
@@ -49,7 +48,8 @@ sealed class ImmersiveLyrics : Control
         motion.Stop();
         lines = content is null ? [] : content.Lines;
         message = status;
-        current = cursor = -1;
+        current = cursor = hover = -1;
+        Cursor = Cursors.Default;
         center = 0;
         follows = true;
         Browsing?.Invoke(false);
@@ -137,9 +137,9 @@ sealed class ImmersiveLyrics : Control
     protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
     protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
     protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); if (!Visible) { motion.Stop(); center = Math.Max(0, cursor); } }
-    protected override void OnPaintBackground(PaintEventArgs e) { }
+    protected override void OnPaintBackground(PaintEventArgs e) => GlassCanvas.PaintParent(this, e.Graphics);
 
-    // Line emphasis. The current line is full ink; neighbours fade with
+    // Line emphasis. The current line uses the signal colour; neighbours fade with
     // distance but never below 4.5:1 within two lines of the current one, and
     // never below ~3:1 further away (measured on the glass substrate).
     internal static float Strength(int index, int current, float center)
@@ -151,12 +151,7 @@ sealed class ImmersiveLyrics : Control
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        PaintFrame(e.Graphics);
-    }
-
-    void PaintFrame(Graphics g)
-    {
-        GlassCanvas.PaintParent(this, g);
+        var g = e.Graphics;
         g.CompositingMode = CompositingMode.SourceOver;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
@@ -170,27 +165,29 @@ sealed class ImmersiveLyrics : Control
         }
         int row = Row, visible = Height / row / 2 + 2;
         int origin = (int)center;
+        Font lead = UiTheme.SharedFont(Font.FontFamily.Name, Font.SizeInPoints * 1.1f, FontStyle.Bold);
         Color ink = UiTheme.Ink, glass = UiTheme.Glass;
         for (int i = Math.Max(0, origin - visible); i < Math.Min(lines.Count, origin + visible + 1); i++)
         {
             int y = (int)(Height / 2f + (i - center) * row - row / 2f);
             var bounds = new Rectangle(0, y, Width, row);
             float strength = Strength(i, current, center);
-            Color foreground = highContrast ? i == current ? SystemColors.HighlightText : SystemColors.WindowText : Color.FromArgb(
+            Color foreground = highContrast ? i == current ? SystemColors.HighlightText : SystemColors.WindowText
+                : i == current ? UiTheme.Signal : Color.FromArgb(
                 (int)(glass.R + (ink.R - glass.R) * strength),
                 (int)(glass.G + (ink.G - glass.G) * strength),
                 (int)(glass.B + (ink.B - glass.B) * strength));
             var plate = RectangleF.Inflate(bounds, -UiTheme.FocusInset(s) - 4 * s, -3 * s);
-            if (plate.Width > 0 && (i == current || i == hover))
+            if (plate.Width > 0 && (highContrast && i == current || i == hover))
             {
                 using var edge = UiTheme.Round(plate, UiTheme.Corner.Card * s);
                 Color fill = highContrast ? i == current ? SystemColors.Highlight : SystemColors.Window
-                    : Color.FromArgb(i == current ? UiTheme.IsLight ? 22 : 15 : UiTheme.IsLight ? 14 : 10, UiTheme.Accent);
+                    : Color.FromArgb(UiTheme.IsLight ? 14 : 10, UiTheme.Signal);
                 g.FillPath(UiTheme.SharedBrush(fill), edge);
             }
             if (i == cursor && Focused && ShowFocusCues && plate.Width > 0) UiTheme.FocusRing(g, plate, UiTheme.Corner.Card * s, s);
             var text = Rectangle.Inflate(bounds, -(int)(16 * s), -(int)(3 * s));
-            if (text.Width > 0) g.DrawString(lines[i].Text, Font, UiTheme.SharedBrush(foreground), text, format);
+            if (text.Width > 0) g.DrawString(lines[i].Text, i == current ? lead : Font, UiTheme.SharedBrush(foreground), text, format);
         }
     }
 

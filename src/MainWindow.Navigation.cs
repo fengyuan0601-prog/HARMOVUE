@@ -16,15 +16,15 @@ public sealed partial class MainWindow
     // Increments on every user navigation. Background work that finishes
     // later (playback preparation, scans) checks it before moving the user.
     int navigationVersion;
-    readonly Dictionary<VirtualMediaShelf, IReadOnlyList<VirtualShelfItem>> shelfItems = [];
 
     static bool IsBrowsePage(string value) => value is "音乐库" or "视频库" or "收藏" or "首页" or "歌单与集合" or "设置" or "播放队列";
 
     NavEntry CaptureLocation()
     {
         string? anchor = null; int offset = 0;
-        if (cards is VirtualMediaShelf { Visible: true, IsDisposed: false } shelf && shelfItems.TryGetValue(shelf, out var items))
+        if (cards is VirtualMediaShelf { Visible: true, IsDisposed: false } shelf)
         {
+            var items = shelf.Items;
             var window = shelf.VisibleItemIndices;
             if (window.Count > 0 && window[0] < items.Count) { anchor = items[window[0]].Id; offset = shelf.GetItemBounds(window[0]).Top; }
         }
@@ -81,8 +81,9 @@ public sealed partial class MainWindow
     {
         if (pendingAnchor is not { } entry) return;
         pendingAnchor = null;
-        if (cards is VirtualMediaShelf shelf && shelfItems.TryGetValue(shelf, out var items))
+        if (cards is VirtualMediaShelf shelf)
         {
+            var items = shelf.Items;
             int index = -1;
             for (int i = 0; i < items.Count; i++) if (items[i].Id == entry.AnchorId) { index = i; break; }
             if (index >= 0) { shelf.ArrangeShelf(); shelf.RestoreViewport(index, index, entry.AnchorOffset); }
@@ -152,7 +153,7 @@ public sealed partial class MainWindow
     {
         string noun = list.Video ? "集合" : "歌单";
         if (list.Items.Contains(media.Id)) { ShowNotice(QueueNotice, $"“{media.Title}”已在{noun}“{list.Name}”中。", NoticeLevel.Info, seconds: 4); return; }
-        list.Items.Add(media.Id); store.SaveState();
+        store.EditList(list, updated => updated.Items.Add(media.Id));
         ShowNotice(QueueNotice, $"已加入{noun}“{list.Name}”。", NoticeLevel.Info, seconds: 4);
     }
 }

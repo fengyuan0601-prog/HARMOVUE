@@ -14,7 +14,7 @@ public sealed partial class MainWindow
         if (player.Current is not Media media) return;
         string? encoding = Choose("外挂字幕编码（对此文件保存）", [new Choice("gb18030", "简体中文 GB18030 / GBK（UTF-8 优先）"), new Choice("auto", "自动检测其他编码"), new Choice("utf-8", "UTF-8"), new Choice("big5", "繁体中文 Big5（UTF-8 优先）"), new Choice("shift_jis", "日文 Shift-JIS（UTF-8 优先）")], media.SubCodepage);
         if (encoding == null) return;
-        media.SubCodepage = encoding; store.SaveMetadata(media); player.Engine.Set("sub-codepage", encoding);
+        store.EditMedia(media, m => m.SubCodepage = encoding); player.Engine.Set("sub-codepage", encoding);
         player.ReloadSubtitles();
         status.Text = "外挂字幕编码已对此文件保存；内嵌字幕仍由容器处理。";
         messageUntil = DateTime.Now.AddSeconds(8);
@@ -44,8 +44,7 @@ public sealed partial class MainWindow
 
     void AboutBrand()
     {
-        using var dialog = new SettingsDialog("关于 HARMOVUE", "音乐与视频，在同一个地方。", new Size(620, 448), dpiFactor, BaseFont, "关闭");
-        using var logo = Brand.Logo();
+        using var dialog = new SettingsDialog("关于 HARMOVUE", "音乐与视频，在同一个地方。", new Size(620, 448), dpiFactor, BaseFont, acceptText: null);
         var details = new Label { Dock = DockStyle.Fill, Padding = new Padding(0, (int)(20 * dpiFactor), 0, 0), Font = BaseFont, ForeColor = UiTheme.Muted,
             Text = $"{ProductVersionLabel} · by IDEORIN\nGPL-3.0-or-later\n\n使用 libmpv 与 FFmpeg（LGPL-3.0-or-later）\n第三方版权、完整许可与对应源码见下方入口" };
         var actions = new SettingsActionGroup { Dock = DockStyle.Bottom, Height = (int)(40 * dpiFactor) };
@@ -55,7 +54,12 @@ public sealed partial class MainWindow
         var sources = new UiButton { Text = "源码仓库", AccessibleName = "打开 HARMOVUE 源码仓库", Style = UiButtonStyle.Quiet };
         sources.Click += (_, _) => Open("https://github.com/fengyuan0601-prog/HARMOVUE");
         actions.Add(licenses, 120); actions.Add(sources, 120);
-        var image = new PictureBox { Image = logo, Dock = DockStyle.Top, Height = (int)(60 * dpiFactor), SizeMode = PictureBoxSizeMode.Zoom, BackColor = UiTheme.Surface };
+        var image = new Panel { Dock = DockStyle.Top, Height = (int)(60 * dpiFactor), BackColor = UiTheme.Surface, AccessibleName = "HARMOVUE" };
+        image.Paint += (_, e) =>
+        {
+            int h = Math.Min(image.Height, image.Width / 5);
+            if (h > 0) Brand.DrawLogo(e.Graphics, new Rectangle((image.Width - 5 * h) / 2, 0, 5 * h, h), UiTheme.Ink);
+        };
         dialog.Body.Controls.Add(details); dialog.Body.Controls.Add(actions); dialog.Body.Controls.Add(image);
         dialog.ShowDialog(this);
     }

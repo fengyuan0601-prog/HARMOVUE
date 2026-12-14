@@ -21,7 +21,7 @@ public sealed partial class Playback
 
     void EnsureQueueEditable()
     {
-        if (loading) throw new InvalidOperationException("正在打开文件，请稍后再调整播放队列。");
+        if (Opening) throw new InvalidOperationException("正在打开文件，请稍后再调整播放队列。");
     }
 
     static int? Relabel(int? value, Func<int, int?> map) => value is int index ? map(index) : null;

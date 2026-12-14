@@ -37,12 +37,14 @@ internal static class DataLocation
 
     internal static string Resolve()
     {
+        string? profile = Environment.GetEnvironmentVariable("LOCALMEDIA_DATA");
+        if (!string.IsNullOrWhiteSpace(profile)) return profile;
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify);
         string app = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
         // Without a profile folder (very unusual service accounts) the only
         // sensible location left is next to the program.
         if (string.IsNullOrEmpty(local)) return Path.Combine(app, "Data");
-        return Resolve(Environment.GetEnvironmentVariable("LOCALMEDIA_DATA"), app, local, Directory.Exists, File.Exists, CanWrite).Path;
+        return Resolve(null, app, local, Directory.Exists, File.Exists, CanWrite).Path;
     }
 
     static bool CanWrite(string directory)
@@ -61,13 +63,13 @@ static class Program
 {
     // Developer switches create fixtures, open the library or play sound.
     // They never run against a real profile.
-    static readonly string[] isolatedSwitches = ["--test-search", "--test-process-spectrum", "--test-library-data", "--test-playback-transitions",
-        "--render-pcm", "--test-subtitle-service", "--endurance-test", "--self-test", "--check-smtc", "--verify-media", "--service-test", "--check-library"];
+    static readonly string[] isolatedSwitches = ["--render-pcm", "--endurance-test", "--self-test", "--check-smtc", "--verify-media", "--service-test", "--check-library"];
 
     internal static string? IsolationViolation(string[] args, string? isolatedData)
     {
         if (!string.IsNullOrWhiteSpace(isolatedData)) return null;
-        return args.FirstOrDefault(arg => isolatedSwitches.Contains(arg, StringComparer.OrdinalIgnoreCase));
+        return args.FirstOrDefault(arg => arg.StartsWith("--test-", StringComparison.OrdinalIgnoreCase)
+            || isolatedSwitches.Contains(arg, StringComparer.OrdinalIgnoreCase));
     }
 
     [STAThread]

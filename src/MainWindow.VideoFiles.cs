@@ -6,11 +6,11 @@ namespace LocalMedia;
 public sealed partial class MainWindow
 {
     CancellationTokenSource? videoFileCheck;
-    bool recheckAllVideos;
+    bool recheckAllVideos, pendingFolders;
     readonly HashSet<string> pendingVideoPaths = new(StringComparer.OrdinalIgnoreCase);
     long nextVideoFileCheck;
 
-    async void RequestVideoFileCheck(bool force = false, IReadOnlySet<string>? changedPaths = null)
+    async void RequestVideoFileCheck(bool force = false, IReadOnlySet<string>? changedPaths = null, bool filesOnly = false)
     {
         if (shuttingDown || restoringLibrary || IsDisposed) return;
         if (changedPaths is { Count: 0 } || changedPaths == null && !force && Environment.TickCount64 < nextVideoFileCheck) return;
@@ -19,6 +19,7 @@ public sealed partial class MainWindow
             if (changedPaths != null)
             {
                 pendingVideoPaths.UnionWith(changedPaths);
+                pendingFolders |= !filesOnly;
                 if (pendingVideoPaths.Count > 4096) { pendingVideoPaths.Clear(); recheckAllVideos = true; }
             }
             else recheckAllVideos |= force;
@@ -29,7 +30,7 @@ public sealed partial class MainWindow
         videoFileCheck = request;
         try
         {
-            bool changed = await Task.Run(() => store.RefreshVideoFiles(request.Token, changedPaths), request.Token);
+            bool changed = await Task.Run(() => store.RefreshVideoFiles(request.Token, changedPaths, filesOnly), request.Token);
             if (changed && !request.IsCancellationRequested && !shuttingDown && !restoringLibrary && !IsDisposed
                 && page is "首页" or "视频库" or "收藏")
                 RefreshCurrentPage(); // Keeps the page, group and scroll position.
@@ -48,14 +49,15 @@ public sealed partial class MainWindow
                 var pending = recheckAllVideos ? null : new HashSet<string>(pendingVideoPaths, StringComparer.OrdinalIgnoreCase);
                 recheckAllVideos = false;
                 pendingVideoPaths.Clear();
-                RequestVideoFileCheck(force: true, changedPaths: pending);
+                bool exact = !pendingFolders; pendingFolders = false;
+                RequestVideoFileCheck(force: true, changedPaths: pending, filesOnly: exact);
             }
         }
     }
 
     void CancelVideoFileCheck()
     {
-        recheckAllVideos = false;
+        recheckAllVideos = pendingFolders = false;
         pendingVideoPaths.Clear();
         videoFileCheck?.Cancel();
     }
@@ -98,10 +100,15 @@ public sealed partial class MainWindow
         applyingDirectoryRenames = request;
         try
         {
-            if (player.Current?.Kind == "video") player.SavePosition();
-            string? playingId = player.Current?.Id;
-            var recovered = await Task.Run(() => store.RecoverMissingVideo(record, Scanner.Read(select.FileName), playingId, request.Token), request.Token);
+            string path = select.FileName;
+            var scanned = await Task.Run(() =>
+            {
+                using var reader = new Enrichment.ProbeSession();
+                return Scanner.ReadForOpen(store, path, reader, request.Token);
+            }, request.Token);
             if (request.IsCancellationRequested || shuttingDown || restoringLibrary) return;
+            if (player.Current?.Kind == "video") player.SavePosition();
+            var recovered = store.RecoverMissingVideo(record, scanned, player.Current?.Id, request.Token);
             player.ApplyVideoRelinks([recovered]);
             status.Text = "已恢复视频关联";
             messageUntil = DateTime.Now.AddSeconds(4);

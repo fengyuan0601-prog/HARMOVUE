@@ -11,12 +11,21 @@ public sealed partial class Store
         AttributesToSkip = 0
     };
 
-    public List<Media> BrowsableMedia()
+    public List<Media> BrowsableMedia(IReadOnlySet<string>? matches = null)
     {
-        lock (gate) return items.Where(media => media.InLibrary).ToList();
+        lock (gate)
+        {
+            if (matches == null) return items.Where(media => media.InLibrary).ToList();
+            if (matches.Count == 0) return [];
+            if (matches.Count > items.Count / 8) return items.Where(m => m.InLibrary && matches.Contains(m.Id)).ToList();
+            EnsureIndexes();
+            // Preserve the library order of equal sort keys, independent of HashSet enumeration.
+            return matches.Select(id => byId.GetValueOrDefault(id, -1)).Where(i => i >= 0).Order()
+                .Select(i => items[i]).Where(m => m.InLibrary).ToList();
+        }
     }
 
-    internal bool RefreshVideoFiles(CancellationToken cancel, IReadOnlySet<string>? changedPaths = null)
+    internal bool RefreshVideoFiles(CancellationToken cancel, IReadOnlySet<string>? changedPaths = null, bool filesOnly = false)
     {
         (Media Media, string Path, bool WasMissing)[] videos;
         lock (gate)
@@ -25,7 +34,11 @@ public sealed partial class Store
             // A changed path can be a file or a created, removed or renamed folder
             // (DirectoryMonitor records folders instead of forcing a full check).
             // Records held after a restore are never probed.
-            videos = items.Where(media => media.Kind == "video" && !media.NetworkHold && (changedPaths == null || IsUnderAny(media.Path, changedPaths)))
+            EnsureIndexes();
+            var candidates = filesOnly && changedPaths != null
+                ? changedPaths.SelectMany(path => byPlainPath.GetValueOrDefault(path).All).Select(row => items[row])
+                : items.Where(m => changedPaths == null || IsUnderAny(m.Path, changedPaths));
+            videos = candidates.Where(media => media.Kind == "video" && !media.NetworkHold)
                 .Select(media => (media, media.Path, media.VideoFileMissing)).ToArray();
         }
 

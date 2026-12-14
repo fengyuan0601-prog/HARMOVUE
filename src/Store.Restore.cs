@@ -91,7 +91,8 @@ public sealed partial class Store
     //    启用, or adding the folder again, resumes it);
     //  - a record whose file or CUE sheet is on a share gets NetworkHold: it
     //    shows as offline and is not probed or scanned;
-    //  - manual subtitles on a share move to HeldSubtitles and are not loaded.
+    //  - external subtitles and cover images on shares are held separately;
+    //    a local movie with a remote cover can still play offline.
     // Both are released by a scan of a media folder that contains them (the
     // user added or enabled it) or by relocating that folder/file.
     // Mapped drive letters are the user's own configuration and stay as is.
@@ -103,6 +104,12 @@ public sealed partial class Store
         {
             bool network = SafeValues.IsNetworkPath(item.Path) || SafeValues.IsNetworkPath(item.Cue) || SafeValues.IsNetworkPath(item.CueDeclaredPath);
             if (network && !item.NetworkHold) { item.NetworkHold = true; held++; }
+            if (SafeValues.IsNetworkPath(item.CoverPath))
+            {
+                item.HeldCoverPath = item.CoverPath;
+                item.CoverPath = "";
+                held++;
+            }
             var remote = item.ExternalSubtitles.Where(SafeValues.IsNetworkPath).ToList();
             if (remote.Count == 0) continue;
             item.ExternalSubtitles = item.ExternalSubtitles.Where(path => !SafeValues.IsNetworkPath(path)).ToList();
@@ -157,7 +164,7 @@ public sealed partial class Store
     static bool Nonnegative(double value) => double.IsFinite(value) && value >= 0;
     static void CheckStrings<T>(T value)
     {
-        foreach (var property in typeof(T).GetProperties().Where(p => p.PropertyType == typeof(string)))
+        foreach (var property in typeof(T).GetProperties().Where(p => p.CanWrite && p.PropertyType == typeof(string)))
             if (property.GetValue(value) is not string text || text.Length > 1_000_000)
                 throw new InvalidDataException("备份包含空值或过长文字字段。");
     }
@@ -168,6 +175,7 @@ public sealed partial class Store
         // choices are reset to "auto" by NormalizeLoaded when not well formed.
         if (!SafeValues.IsMediaId(item.Id)
             || !ValidPath(item.Path) || !ValidPath(item.Cue, true) || !ValidPath(item.CoverPath, true)
+            || item.HeldCoverPath is { } cover && (!ValidPath(cover) || !SafeValues.IsNetworkPath(cover))
             || !ValidPath(item.CueDeclaredPath, true) || item.Cue.Length == 0 && item.CueDeclaredPath.Length != 0
             || item.Kind is not ("music" or "video") || item.Watch is not ("未看" or "未看完" or "已看")
             || !Nonnegative(item.Duration) || !Nonnegative(item.Start) || item.End is double end && (!Nonnegative(end) || end <= item.Start)
@@ -196,35 +204,7 @@ public sealed partial class Store
         // Language lists become mpv slang/alang values: keep only well-formed ones.
         if (!SafeValues.IsLanguageList(state.SubtitleLanguages)) state.SubtitleLanguages = new AppState().SubtitleLanguages;
         if (!SafeValues.IsLanguageList(state.AudioLanguages)) state.AudioLanguages = new AppState().AudioLanguages;
-        int skipped = 0;
-        foreach (var list in state.Lists)
-            skipped += list.Items.RemoveAll(id => (media[id].Kind == "video") != list.Video);
-        return skipped + CleanSession(state.Music, "music") + CleanSession(state.Video, "video");
-
-        int CleanSession(Session session, string kind)
-        {
-            if (session.Queue.All(id => media[id].Kind == kind)) return 0;
-            var indexes = new Dictionary<int, int>();
-            var retained = new List<string>();
-            for (int i = 0; i < session.Queue.Count; i++)
-            {
-                string id = session.Queue[i];
-                if (media[id].Kind != kind) continue;
-                indexes.Add(i, retained.Count);
-                retained.Add(id);
-            }
-            int removed = session.Queue.Count - retained.Count;
-            if (indexes.TryGetValue(session.Index, out int index)) session.Index = index;
-            else
-            {
-                session.Index = indexes.Where(pair => pair.Key > session.Index).Select(pair => pair.Value)
-                    .DefaultIfEmpty(Math.Max(0, retained.Count - 1)).First();
-                session.Position = 0;
-            }
-            session.History = session.History.Where(indexes.ContainsKey).Select(i => indexes[i]).ToList();
-            session.Queue = retained;
-            return removed;
-        }
+        return state.PruneReferences((id, video) => (media[id].Kind == "video") == video);
 
         void CheckSession(Session session)
         {
@@ -249,17 +229,16 @@ public sealed partial class Store
         try
         {
             using var staged = Connect(stage); staged.Open();
-            using (var create = staged.CreateCommand()) { create.CommandText = OfficialSchema; create.ExecuteNonQuery(); }
-            using (var transaction = staged.BeginTransaction())
+            // The live connection stays open in WAL mode. Match its text
+            // encoding and page size even when importing a different backup.
+            string encoding = (string)Scalar("PRAGMA encoding");
+            int pageSize = Convert.ToInt32(Scalar("PRAGMA page_size"));
+            using (var create = staged.CreateCommand())
             {
-                using var insert = staged.CreateCommand(); insert.Transaction = transaction;
-                insert.CommandText = "INSERT INTO media VALUES($id,$key,$body)";
-                var id = insert.Parameters.Add("$id", SqliteType.Text); var key = insert.Parameters.Add("$key", SqliteType.Text); var body = insert.Parameters.Add("$body", SqliteType.Text);
-                foreach (var item in restored.Media)
-                { id.Value = item.Id; key.Value = item.Key; body.Value = JsonSerializer.Serialize(item); insert.ExecuteNonQuery(); }
-                insert.Parameters.Clear(); insert.CommandText = "INSERT INTO state VALUES(1,$body)";
-                insert.Parameters.AddWithValue("$body", JsonSerializer.Serialize(restored.State)); insert.ExecuteNonQuery(); transaction.Commit();
+                create.CommandText = $"PRAGMA encoding='{encoding}'; PRAGMA page_size={pageSize}; " + OfficialSchema;
+                create.ExecuteNonQuery();
             }
+            CommitRows(staged, restored.Media.Select(m => (m.Id, m.Key, JsonSerializer.Serialize(m))), restored.State.Serialize(Guid.NewGuid()));
             lock (gate)
             {
                 string rollback = System.IO.Path.Combine(DirectoryPath, $"before-restore-{DateTime.Now:yyyyMMdd-HHmmssfff}-{Guid.NewGuid():N}.db");

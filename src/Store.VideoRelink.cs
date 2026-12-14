@@ -12,12 +12,16 @@ public sealed partial class Store
         lock (gate) return items.Where(item => item.Kind == "video" && item.VideoFileMissing).ToList();
     }
 
-    internal List<VideoRelink> ApplyVideoRenames(IReadOnlyList<MediaRename> renames, IReadOnlyList<string> roots, CancellationToken cancel)
+    internal readonly record struct VerifiedMove(string Before, string After, long Size, DateTime Modified, Guid SourceKey);
+
+    // File access, including slow shares, stays on the worker. Only immutable
+    // facts cross back to the owner of playlists and playback sessions.
+    internal static List<VerifiedMove> VerifyMoves(IReadOnlyList<MediaRename> renames, IReadOnlyList<string> roots, CancellationToken cancel)
     {
         var destinations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var rename in renames) destinations[rename.Before] = rename.After;
         var watched = roots.Select(root => Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar).ToArray();
-        var applied = new List<VideoRelink>();
+        var moves = new List<VerifiedMove>();
         foreach (var rename in renames)
         {
             cancel.ThrowIfCancellationRequested();
@@ -27,10 +31,10 @@ public sealed partial class Store
             // Plain music files and videos keep their record, so favorites,
             // playlists, lyrics calibration and progress follow the move.
             if (after == before || !Scanner.IsMediaPath(before) || !Scanner.IsMediaPath(after)
-                || Scanner.IsVideoPath(before) != Scanner.IsVideoPath(after)
-                || !watched.Any(root => before.StartsWith(root, StringComparison.OrdinalIgnoreCase) && after.StartsWith(root, StringComparison.OrdinalIgnoreCase))) continue;
+                || Scanner.IsVideoPath(before) != Scanner.IsVideoPath(after)) continue;
             try
             {
+                if (!watched.Any(root => Scanner.DirectPath(root, before) && Scanner.DirectPath(root, after))) continue;
                 bool caseOnly = before.Equals(after, StringComparison.OrdinalIgnoreCase);
                 if (!caseOnly)
                 {
@@ -39,98 +43,73 @@ public sealed partial class Store
                 }
                 var file = new FileInfo(after);
                 if (!file.Exists) continue;
-                long length = file.Length;
-                var modified = file.LastWriteTimeUtc;
-                lock (gate)
-                {
-                    cancel.ThrowIfCancellationRequested();
-                    EnsureIndexes();
-                    if (!byPlainPath.TryGetValue(before, out var originals) || originals.Count != 1) continue;
-                    var media = items[originals.Min];
-                    if (media.Cue.Length != 0 || media.Size != length || media.ModifiedUtc != modified) continue;
-                    if (!caseOnly && byPlainPath.TryGetValue(after, out var existing))
-                    {
-                        // The new path was already indexed (scanned before the
-                        // rename was seen): fold that duplicate into the record
-                        // that holds favorites, playlists, lyrics and progress.
-                        if (existing.Count != 1) continue;
-                        var duplicate = items[existing.Min];
-                        if (ReferenceEquals(duplicate, media) || duplicate.Kind != media.Kind || duplicate.Size != length) continue;
-                        MergeMoved(media, duplicate);
-                        applied.Add(new(media, duplicate.Id));
-                        continue;
-                    }
-                    MoveVideo(media, after);
-                    applied.Add(new(media));
-                }
+                moves.Add(new(before, after, file.Length, file.LastWriteTimeUtc, Scanner.SourceKey(after)));
             }
             catch (Exception error) when (error is UnauthorizedAccessException or PathTooLongException or FileNotFoundException or DirectoryNotFoundException) { }
+        }
+        return moves;
+    }
+
+    internal List<VideoRelink> ApplyMoves(List<VerifiedMove> moves, CancellationToken cancel)
+    {
+        var applied = new List<VideoRelink>();
+        foreach (var (before, after, size, modified, sourceKey) in moves)
+        {
+            lock (gate)
+            {
+                cancel.ThrowIfCancellationRequested();
+                EnsureIndexes();
+                if (!byPlainPath.TryGetValue(before, out var originals) || originals.Count != 1) continue;
+                var media = items[originals.Min];
+                bool DifferentSource(Media item) => item.SourceKey is { } recorded && recorded != Guid.Empty && recorded != sourceKey;
+                if (media.Cue.Length != 0 || media.Size != size || media.ModifiedUtc != modified || DifferentSource(media)) continue;
+                if (!before.Equals(after, StringComparison.OrdinalIgnoreCase) && byPlainPath.TryGetValue(after, out var existing))
+                {
+                    if (existing.Count != 1) continue;
+                    var duplicate = items[existing.Min];
+                    if (ReferenceEquals(duplicate, media) || duplicate.Kind != media.Kind || duplicate.Size != size || duplicate.ModifiedUtc != modified || DifferentSource(duplicate)) continue;
+                    var merged = media.Snapshot();
+                    MergeDuplicate(merged, duplicate);
+                    merged.SourceKey = sourceKey;
+                    applied.AddRange(CommitEdits([new(media, merged, duplicate)]));
+                }
+                else { MoveVideo(media, after, sourceKey); applied.Add(new(media)); }
+            }
         }
         return applied;
     }
 
-    internal List<VideoRelink> ReconcileScannedVideoMoves(string root, IEnumerable<Media> known, IEnumerable<string> paths, CancellationToken cancel)
+    internal static List<VerifiedMove> FindScannedMoves(string root, Dictionary<string, Media> known, List<ScanFile> files, CancellationToken cancel)
     {
-        string prefix = FolderPrefix(root);
-        var old = known.Where(item => item.Cue.Length == 0 && item.Size > 0 && item.Path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            .ToDictionary(item => item.Path, StringComparer.OrdinalIgnoreCase);
-        if (old.Count == 0) return [];
-        var seen = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        // Only records whose file was not found can have moved. Each needs a
-        // unique size/time stamp among the vanished records.
-        var byStamp = old.Values.Where(item => !seen.Contains(item.Path)).GroupBy(item => (item.Size, item.ModifiedUtc))
+        if (known.Count == 0) return [];
+        // A timestamp narrows the search but is not proof of a move. Preserve
+        // both rows if the ID is unavailable or a hard link makes it ambiguous.
+        foreach (var file in files) known.Remove(file.Path);
+        if (known.Count == 0) return [];
+        var missing = known.Where(pair => !pair.Value.NetworkHold && pair.Value.Size > 0 &&
+                pair.Value.SourceKey is { } id && id != Guid.Empty)
+            .GroupBy(pair => (pair.Value.Size, pair.Value.ModifiedUtc, Id: pair.Value.SourceKey!.Value))
             .Where(group => group.Count() == 1)
-            .ToDictionary(group => group.Key, group => group.Single());
-        if (byStamp.Count == 0) return [];
-
-        // Exactly one file on disk may carry the stamp. If that file is already
-        // indexed (scanned before this reconciliation), ApplyVideoRenames merges
-        // the duplicate into the vanished record instead of keeping two (D1).
-        var destinations = new Dictionary<(long, DateTime), (string Path, bool Ambiguous)>();
-        foreach (string path in paths)
+            .ToDictionary(group => group.Key, group => group.Single().Key);
+        if (missing.Count == 0) return [];
+        var stamps = missing.Keys.Select(key => (key.Size, key.ModifiedUtc)).ToHashSet();
+        var matches = new Dictionary<Guid, MediaRename?>();
+        foreach (var file in files)
         {
             cancel.ThrowIfCancellationRequested();
-            if (!Scanner.IsMediaPath(path)) continue;
-            try
-            {
-                var file = new FileInfo(path);
-                var key = (file.Length, file.LastWriteTimeUtc);
-                if (!byStamp.ContainsKey(key)) continue;
-                destinations[key] = (path, destinations.ContainsKey(key));
-            }
-            catch (Exception error) when (error is UnauthorizedAccessException or IOException) { }
+            if (!stamps.Contains((file.Bytes, file.ModifiedUtc)) || !Scanner.IsMediaPath(file.Path)) continue;
+            var id = Scanner.SourceKey(file.Path);
+            if (missing.TryGetValue((file.Bytes, file.ModifiedUtc, id), out var before) &&
+                !matches.TryAdd(id, new MediaRename(before, file.Path))) matches[id] = null;
         }
-
-        var renames = destinations.Where(pair => !pair.Value.Ambiguous)
-            .Select(pair => new MediaRename(byStamp[pair.Key].Path, pair.Value.Path)).ToArray();
-        return ApplyVideoRenames(renames, [root], cancel);
+        return VerifyMoves(matches.Values.OfType<MediaRename>().ToArray(), [root], cancel);
     }
 
-    // Background (scan/watcher) variant of a duplicate merge. State references
-    // are repointed under the store lock, but State is not serialized here:
-    // the next UI-side save writes it (A4).
-    void MergeMoved(Media keep, Media duplicate)
-    {
-        var before = keep.Snapshot();
-        MergeDuplicate(keep, duplicate);
-        var undo = ReplaceReferences(duplicate.Id, keep.Id);
-        try { SaveCore([keep], includeState: false, removedIds: [duplicate.Id]); }
-        catch
-        {
-            undo();
-            CopyMergedFields(keep, before);
-            RebuildIndexes();
-            throw;
-        }
-        stateDirty = true;
-        items.Remove(duplicate);
-        RebuildIndexes();
-    }
-
-    void MoveVideo(Media media, string path)
+    void MoveVideo(Media media, string path, Guid sourceKey)
     {
         var original = media.Snapshot();
         media.Path = path;
+        media.SourceKey = sourceKey;
         media.VideoFileMissing = false;
         if (original.Title.Equals(Path.GetFileNameWithoutExtension(original.Path), StringComparison.OrdinalIgnoreCase))
             media.Title = Path.GetFileNameWithoutExtension(path);
@@ -138,6 +117,7 @@ public sealed partial class Store
         catch
         {
             media.Path = original.Path;
+            media.SourceKey = original.SourceKey;
             media.Title = original.Title;
             media.VideoFileMissing = original.VideoFileMissing;
             throw;
@@ -148,7 +128,7 @@ public sealed partial class Store
     // Move all references in the same transaction as the media change.
     internal VideoRelink RecoverMissingVideo(Media missing, Media scanned, string? playingId, CancellationToken cancel)
     {
-        if (!Scanner.IsVideoPath(scanned.Path)) throw new ArgumentException("请选择视频文件。");
+        if (scanned.Kind != "video" || !Scanner.IsVideoPath(scanned.Path)) throw new ArgumentException("请选择视频文件。");
         lock (gate)
         {
             cancel.ThrowIfCancellationRequested();
@@ -156,67 +136,16 @@ public sealed partial class Store
             if (!ContainsRecord(missing) || missing.Kind != "video" || !missing.VideoFileMissing)
                 throw new InvalidOperationException("这条缺失记录已发生变化，请重新选择。");
             var destination = byPlainPath.TryGetValue(scanned.Path, out var found) && found.Count == 1 ? items[found.Min] : null;
-            if (found?.Count > 1 || destination is { Kind: not "video" }) throw new IOException("目标路径关联了其他媒体记录。");
+            if (found.Count > 1 || destination is { Kind: not "video" }) throw new IOException("目标路径关联了其他媒体记录。");
             if (ReferenceEquals(destination, missing)) destination = null;
             Media keep = destination != null && destination.Id == playingId ? destination : missing;
             Media? duplicate = destination == null ? null : ReferenceEquals(keep, missing) ? destination : missing;
-            var before = keep.Snapshot();
             var merged = keep.Snapshot();
+            if (duplicate != null) MergeDuplicate(merged, duplicate);
             merged.ApplyScanFields(scanned);
-            merged.Kind = "video";
             merged.Path = scanned.Path;
-            merged.VideoFileMissing = false;
-            if (duplicate != null)
-            {
-                merged.Favorite |= duplicate.Favorite;
-                bool newer = duplicate.LastPlayed is DateTime date && (merged.LastPlayed == null || date > merged.LastPlayed);
-                if (newer || merged.Position == 0 && duplicate.Position > 0)
-                {
-                    merged.Position = duplicate.Position;
-                    merged.Watch = duplicate.Watch;
-                    merged.WatchManual = duplicate.WatchManual;
-                }
-                if (newer) merged.LastPlayed = duplicate.LastPlayed;
-                if (duplicate.WatchManual && !merged.WatchManual) { merged.Watch = duplicate.Watch; merged.WatchManual = true; }
-                if (duplicate.Watch == "已看" && !merged.WatchManual) merged.Watch = "已看";
-                merged.WatchedSeconds = Math.Max(merged.WatchedSeconds, duplicate.WatchedSeconds);
-                merged.Bookmarks = merged.Bookmarks.Concat(duplicate.Bookmarks).Distinct().Order().ToList();
-                merged.ExternalSubtitles = merged.ExternalSubtitles.Union(duplicate.ExternalSubtitles, StringComparer.OrdinalIgnoreCase).ToList();
-                if (merged.CoverPath.Length == 0) merged.CoverPath = duplicate.CoverPath;
-                if (merged.Category == "未分类") merged.Category = duplicate.Category;
-                if (duplicate.Added < merged.Added) merged.Added = duplicate.Added;
-            }
-
-            var replaced = new List<(List<string> Ids, int Index)>();
-            double previousPosition = State.Video.Position;
-            if (duplicate != null)
-            {
-                foreach (var ids in State.Lists.Where(list => list.Video).Select(list => list.Items).Prepend(State.Video.Queue))
-                    for (int i = 0; i < ids.Count; i++)
-                        if (ids[i] == duplicate.Id) { replaced.Add((ids, i)); ids[i] = keep.Id; }
-            }
-            CopyVideoRelinkFields(keep, merged);
-            if (keep.Id != playingId && State.Video.Queue.ElementAtOrDefault(State.Video.Index) == keep.Id) State.Video.Position = keep.Position;
-            try { SaveCore([keep], removedIds: duplicate == null ? null : [duplicate.Id]); }
-            catch
-            {
-                CopyVideoRelinkFields(keep, before);
-                State.Video.Position = previousPosition;
-                foreach (var (ids, index) in replaced) ids[index] = duplicate!.Id;
-                throw;
-            }
-            if (duplicate != null) { items.Remove(duplicate); RebuildIndexes(); }
-            return new(keep, duplicate?.Id);
+            merged.VideoFileMissing = merged.NetworkHold = false;
+            return CommitEdits([new(keep, merged, duplicate)], keep.Id == playingId ? null : keep).Single();
         }
-    }
-
-    static void CopyVideoRelinkFields(Media target, Media source)
-    {
-        target.ApplyScanFields(source);
-        target.Path = source.Path; target.VideoFileMissing = source.VideoFileMissing;
-        target.Favorite = source.Favorite; target.LastPlayed = source.LastPlayed; target.Added = source.Added;
-        target.Position = source.Position; target.Watch = source.Watch; target.WatchManual = source.WatchManual;
-        target.WatchedSeconds = source.WatchedSeconds; target.Bookmarks = source.Bookmarks; target.ExternalSubtitles = source.ExternalSubtitles;
-        target.CoverPath = source.CoverPath; target.Category = source.Category;
     }
 }

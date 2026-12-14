@@ -2,6 +2,7 @@
 // Copyright (C) 2026 HARMOVUE contributors
 
 using System.Collections.Concurrent;
+using System.IO.Enumeration;
 
 namespace LocalMedia;
 
@@ -71,6 +72,12 @@ public static class MediaCache
     public static string EntryPath(string cacheDirectory, string key, string extension)
     {
         bool plain = key.Length is > 0 and <= 64 && key.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
+        if (plain && key.Length is 3 or 4)
+        {
+            string prefix = key[..3].ToUpperInvariant();
+            plain = key.Length == 3 ? prefix is not ("CON" or "PRN" or "AUX" or "NUL")
+                : !char.IsAsciiDigit(key[3]) || prefix is not ("COM" or "LPT");
+        }
         string name = plain ? key : Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)));
         if (extension.Length > 0 && (extension[0] != '.' || extension.Length > 16 || !extension[1..].All(char.IsAsciiLetterOrDigit)))
             throw new ArgumentException("缓存扩展名无效。", nameof(extension));
@@ -92,18 +99,28 @@ public static class MediaCache
         CheckChain(destination, root);
         return destination;
     }
-    static IEnumerable<FileInfo> Files(string root)
+    static readonly EnumerationOptions scan = new() { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
+    static IEnumerable<FileInfo> Files(string root) =>
+        Directory.Exists(root) ? new DirectoryInfo(root).GetFiles("*", scan) : [];
+    static bool Working(CacheState state, string path)
     {
-        if (!Directory.Exists(root)) return [];
-        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
-        return Directory.EnumerateFiles(root, "*", options).Select(path => new FileInfo(path)).Where(file => file.Exists).ToArray();
+        foreach (string work in state.Workspaces)
+            if (path.Length > work.Length && path[work.Length] == Path.DirectorySeparatorChar && path.StartsWith(work, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
-    static bool Working(CacheState state, string path) => state.Workspaces.Any(work => path.StartsWith(work + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
     static bool MakeRoom(CacheState state, string root, long additional)
     {
         if (additional < 0 || additional > MaximumBytes) return false;
+        // Use byte counts already returned by directory enumeration. Allocate
+        // names and sort by recency only when eviction is actually needed.
+        var sizes = new FileSystemEnumerable<long>(root, (ref FileSystemEntry entry) => entry.IsDirectory ? 0 : entry.Length, scan)
+        {
+            ShouldRecursePredicate = (ref FileSystemEntry entry) => !state.Workspaces.Contains(entry.ToFullPath())
+        };
+        long used = sizes.Sum() + state.Workspaces.Count * WorkspaceBytes;
+        if (used + additional <= MaximumBytes) return true;
         var files = Files(root).Where(file => !Working(state, file.FullName)).ToArray();
-        long used = files.Sum(file => file.Length) + state.Workspaces.Count * WorkspaceBytes;
+        used = files.Sum(file => file.Length) + state.Workspaces.Count * WorkspaceBytes;
         foreach (var file in files.OrderBy(file => state.Uses.GetValueOrDefault(file.FullName, file.LastWriteTimeUtc)))
         {
             if (used + additional <= MaximumBytes) return true;
@@ -135,6 +152,41 @@ public static class MediaCache
             return Pin(state, full);
         }
     }
+    // Only the decoder's cache may be repaired. Sidecar files and user
+    // artwork never enter this path. A pinned frame remains owned by SMTC.
+    internal static bool ValidFrame(string directory, string path)
+    {
+        if (!File.Exists(path)) return false;
+        string root = Root(directory);
+        var state = states.GetOrAdd(root, _ => new());
+        lock (state.Gate)
+        {
+            CheckChain(path, root);
+            if (!File.Exists(path)) return false;
+            try
+            {
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (file.Length is >= 4 and <= WorkspaceBytes)
+                {
+                    file.Position = file.Length - 2;
+                    if (file.ReadByte() == 255 && file.ReadByte() == 217)
+                    {
+                        file.Position = 0;
+                        using var image = Image.FromStream(file, false, true);
+                        if (image.Width <= 640 && image.Height <= 640 && image.RawFormat.Guid == System.Drawing.Imaging.ImageFormat.Jpeg.Guid)
+                        {
+                            if (!Working(state, path)) state.Uses[path] = DateTime.UtcNow;
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch (Exception error) when (error is ArgumentException or OutOfMemoryException or System.Runtime.InteropServices.ExternalException) { }
+            if (!state.Pins.ContainsKey(path)) { File.Delete(path); state.Uses.Remove(path); }
+            return false;
+        }
+    }
+
     public static bool TryWrite(string directory, string destination, byte[] bytes) => Publish(directory, destination, bytes.LongLength, stream => stream.Write(bytes), false, out _);
     public static bool TryWritePinned(string directory, string destination, byte[] bytes, out IDisposable lease) => Publish(directory, destination, bytes.LongLength, stream => stream.Write(bytes), true, out lease);
     public static bool TryCopy(string directory, string destination, string source)

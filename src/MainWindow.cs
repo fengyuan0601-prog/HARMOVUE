@@ -17,10 +17,9 @@ public sealed partial class MainWindow : Form
     DataGridView? libraryGrid;
     GlassCanvas? libraryTableHost;
     GridFileAvailability? libraryAvailability;
-    static readonly SemaphoreSlim coverReadGate = new(2, 2);
+    static readonly FileProbePool coverReaders = new();
     readonly CancellationTokenSource coverLifetime = new();
     readonly Dictionary<PictureBox, CancellationTokenSource> coverRequests = [];
-    sealed record CoverSource(string Id, string Path, string Folder, string Kind, string CacheDirectory, string CoverPath, ArtworkQuery? Artwork);
     readonly ArtworkCache artwork;
     readonly HashSet<Font> ownedFonts = new(ReferenceEqualityComparer.Instance);
     readonly Dictionary<(string Family, float Size, FontStyle Style), Font> sharedFonts = [];
@@ -63,7 +62,7 @@ public sealed partial class MainWindow : Form
     readonly TimelineSlider volume = new() { Minimum = 0, Maximum = 100, Width = 110 };
     bool compactChrome;
     readonly TextBox search = new GlassTextBox() { Width = 300, PlaceholderText = "搜索" };
-    readonly System.Windows.Forms.Timer searchTimer = new() { Interval = 180 };
+    readonly System.Windows.Forms.Timer searchTimer = new() { Interval = 65 };
     readonly MediaSearch mediaSearch = new();
     SearchDocument[] searchDocuments = [];
     HashSet<string> searchMatches = [];
@@ -74,7 +73,7 @@ public sealed partial class MainWindow : Form
     CancellationTokenSource searchCancel = new();
     readonly System.Windows.Forms.Timer timer = new() { Interval = 200 }; readonly Panel nav = new GlassCanvas() { Dock = DockStyle.Left, Width = 76 };
     readonly Panel main = new GlassCanvas() { Dock = DockStyle.Fill }; readonly Panel toolbar = new GlassCanvas() { Dock = DockStyle.Top, Height = 96 };
-    string page = "首页"; List<Media> visible = []; DataGridView? grid; Panel? cards; bool dragging; bool full; FormBorderStyle priorBorder; FormWindowState priorWindowState; Rectangle priorBounds; CancellationTokenSource? scan; Task? scanWork; bool shuttingDown; string group = "全部";
+    string page = "首页"; List<Media> visible = []; DataGridView? grid; Panel? cards; bool dragging; bool full; FormBorderStyle priorBorder; FormWindowState priorWindowState; Rectangle priorBounds; CancellationTokenSource? scan; bool shuttingDown; string group = "全部";
     public MainWindow(string data, string[] args) : this(data, args, null) { }
     internal MainWindow(string data, string[] args, Store? preparedStore, bool deferPlayback = false, NativeWarmup? nativeWarmup = null, bool? startupVideoIntent = null)
     {
@@ -193,7 +192,12 @@ public sealed partial class MainWindow : Form
         Paint += ObserveMainFirstPaint;
         if (deferPlayback) Paint += StartBackgroundServices;
         else Shown += (_, _) => Try(() => { integration = new SystemIntegration(this, player, store.DirectoryPath); HookIntegration(integration); });
-        search.TextChanged += (_, _) => { searchTimer.Stop(); searchTimer.Start(); };
+        search.TextChanged += (_, _) =>
+        {
+            searchTimer.Stop();
+            if (searchPending && search.Text.Trim() != indexedQuery) ResetSearch();
+            searchTimer.Start();
+        };
         FormClosed += (_, _) => { searchCancel.Cancel(); searchCancel.Dispose(); };
         FormClosed += (_, _) => { openingFiles?.Cancel(); openingFiles?.Dispose(); openingFiles = null; };
         searchTimer.Tick += (_, _) => { searchTimer.Stop(); RenderSearchEdit(); };
@@ -238,7 +242,7 @@ public sealed partial class MainWindow : Form
                 return;
             }
             Step(CloseMusicExperience); Step(timer.Stop); Step(searchTimer.Stop); Step(searchTimer.Dispose); Step(thumbs.Cancel); Step(thumbs.Dispose);
-            Step(() => integration?.Dispose()); Step(player.Dispose); Step(stage.Dispose);
+            Step(Enrichment.ReleaseDecoders); Step(() => integration?.Dispose()); Step(player.Dispose); Step(stage.Dispose);
             Step(store.Dispose); // A failed final save is logged; it must not keep the window alive.
             if (sessionEnding) { Step(uiPerformance.Dispose); finalCloseReady = true; return; }
             // UIA disconnection makes outbound COM calls. Post this final step
@@ -291,7 +295,7 @@ public sealed partial class MainWindow : Form
         layoutAlbumShelf?.Invoke();
         Diagnostics.TraceUi(data, "DPI ready");
         if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("LOCALMEDIA_DATA")) && args.Contains("--test-audit-window"))
-            Text = "HARMOVUE · " + Application.ProductVersion.Split('+')[0] + " 流畅度审计";
+            Text = "HARMOVUE · " + ProductVersionLabel + " 流畅度审计";
         if (Diagnostics.UiTraceEnabled || args.Contains("--test-audit-window"))
             Shown += (_, _) => File.WriteAllText(Path.Combine(store.DirectoryPath, "layout.json"), JsonSerializer.Serialize(new { DeviceDpi, Width, Height, FontSize = Font.Size, Nav = nav.Width, NavFont = nav.Font.Size, Button = navigationButtons[0].Width, ButtonFont = navigationButtons[0].Font.Size, Screen = Screen.FromControl(this).WorkingArea.ToString(), AutoScaleDimensions, CurrentAutoScaleDimensions }));
         if (args.Any(a => !a.StartsWith("--", StringComparison.Ordinal)))
@@ -358,11 +362,13 @@ public sealed partial class MainWindow : Form
         foreach (Control child in c.Controls)
             MarkScaled(child);
     }
-    void Release(Control c)
+    void Release(Control c, bool dispose = true)
     {
         // Keep the one virtual table/its HWND between browse pages. Destroying
         // it per navigation also disconnects every materialized UIA cell.
         if (ReferenceEquals(c, queuePageHost)) return;
+        if (ReferenceEquals(c, settingsTabs)) { if (page != "设置") { c.Visible = false; settingsThemeChoices.Clear(); } return; }
+        if (ReferenceEquals(c, homeTabs)) { if (page != "首页") c.Visible = false; return; }
         if (ReferenceEquals(c, libraryTableHost)) { if (c.Parent != content) { c.Parent?.Controls.Remove(c); content.Controls.Add(c); } return; }
         if (RetainLibraryShelf(c))
         {
@@ -377,7 +383,7 @@ public sealed partial class MainWindow : Form
         if (RetainLibraryChrome(c)) return;
         dpiScaled.Remove(c);
         foreach (Control child in c.Controls.Cast<Control>().ToArray())
-            Release(child);
+            Release(child, dispose: false);
         if (c is PictureBox p)
             p.Image?.Dispose();
         if (c.ContextMenuStrip is { } menu)
@@ -385,7 +391,9 @@ public sealed partial class MainWindow : Form
             c.ContextMenuStrip = null;
             UiMenus.DisposeDeferred(menu, this);
         }
-        c.Dispose();
+        // Control.Dispose tears down its children as a tree. Calling Dispose
+        // per child first would recalculate parent layout on every removal.
+        if (dispose) c.Dispose();
         // Shared immutable fonts live until the window closes. DPI scaling can
         // replace a control's font; per-page ownership lost those originals.
     }
@@ -410,7 +418,7 @@ public sealed partial class MainWindow : Form
         string previousTitle = pageHeading.Text;
         pageHeading.Text = title switch { "音乐库" => "音乐", "视频库" => "视频", "正在播放" => player?.Current?.Kind == "video" ? "正在观看" : player?.Current == null ? "正在播放" : "正在聆听", _ => title };
         bool libraryTitle = title is "音乐库" or "视频库";
-        pageDescription.Visible = libraryTitle;
+        pageDescription.Visible = libraryTitle || title == "搜索结果";
         if (libraryTitle)
         {
             bool music = title == "音乐库";
@@ -418,7 +426,7 @@ public sealed partial class MainWindow : Form
             pageDescription.Visible = count > 0;
             pageDescription.Text = count > 0 ? count.ToString("N0") + (music ? " 首歌曲" : " 部视频") : "";
         }
-        else pageDescription.Text = sub;
+        else if (title != "搜索结果") pageDescription.Text = sub;
         LayoutHeader();
         if (pageHeading.Text != previousTitle && dpiReady) AnimateHeading();
     }
@@ -428,6 +436,33 @@ public sealed partial class MainWindow : Form
         AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, AutoScroll = false, Margin = Padding.Empty
     };
 
+    GlassFlowPanel? homeTabs, settingsTabs;
+    UiButton TabButton(string label, Action select)
+    {
+        var tab = (UiButton)Button(label, select, label.Length > 2 ? 98 : 78, 40);
+        tab.Font = OwnedFont(10);
+        tab.Style = UiButtonStyle.Tab;
+        tab.ForeColor = UiTheme.Muted;
+        tab.Margin = new Padding(0, 0, 6, 4);
+        return tab;
+    }
+
+    void PageTabs(ref GlassFlowPanel? cached, string title, string[] labels, string selected, Action<string> select)
+    {
+        if (cached == null)
+        {
+            cached = CreateActionsSurface();
+            cached.AccessibleName = title;
+            cached.Font = BaseFont;
+            foreach (string label in labels) cached.Controls.Add(TabButton(label, () => select(label)));
+            if (dpiReady) { cached.Scale(new SizeF(dpiFactor, dpiFactor)); MarkScaled(cached); }
+            content.Controls.Add(cached);
+        }
+        foreach (UiButton tab in cached.Controls) tab.Selected = tab.Text == selected;
+        cached.Visible = true;
+        cached.BringToFront();
+    }
+
     FlowLayoutPanel Actions()
     {
         var actions = CreateActionsSurface();
@@ -435,6 +470,7 @@ public sealed partial class MainWindow : Form
     }
     void Render()
     {
+        if (page != "首页" || string.IsNullOrWhiteSpace(search.Text)) ResetSearch();
         bool detailHadFocus = videoDetails?.ContainsFocus == true;
         RememberVideoBrowse();
         RemoveVideoDetails();
@@ -493,7 +529,7 @@ public sealed partial class MainWindow : Form
             BuildQueuePage();
         }
         else if (page == "歌单与集合")
-            Lists();
+            BuildCollectionsPage();
         else
             Library();
         }
@@ -533,8 +569,9 @@ public sealed partial class MainWindow : Form
     {
         if (page is "音乐库" or "视频库" && group == "全部")
             return DefaultLibraryView(page == "音乐库" ? "music" : "video");
-        var library = LibrarySnapshot();
-        IEnumerable<Media> q = library;
+        string term = page == "首页" ? search.Text.Trim() : "";
+        if (term.Length > 0) EnsureSearch(term);
+        IEnumerable<Media> q = term.Length > 0 ? store.BrowsableMedia(searchMatches) : LibrarySnapshot();
         if (page == "音乐库")
             q = q.Where(m => m.Kind == "music");
         if (page == "视频库")
@@ -559,21 +596,13 @@ public sealed partial class MainWindow : Form
             q = q.Where(m => m.Album == group[3..]);
         else if (group.StartsWith("歌手："))
             q = q.Where(m => m.Artist == group[3..]);
-        // The search box has one meaning: a results page across music and
-        // video ("首页" with a query). Library pages never filter by it.
-        string term = page == "首页" ? search.Text.Trim() : "";
-        if (term.Length > 0)
-        {
-            EnsureSearch(term);
-            q = q.Where(m => searchMatches.Contains(m.Id));
-        }
-        else if (indexedQuery.Length > 0)
-        {
-            searchCancel.Cancel(); searchRevision++; indexedQuery = "";
-            // Keep the immutable, revision-keyed snapshot for the next query.
-            searchMatches = []; searchPending = false;
-        }
         return group is "最近播放" or "最近添加" ? q : page == "视频库" ? q.OrderBy(m => m.NaturalTitle) : q.OrderBy(m => m.NaturalAlbum).ThenBy(m => m.Disc).ThenBy(m => m.Track).ThenBy(m => m.NaturalTitle);
+    }
+    void ResetSearch()
+    {
+        if (indexedQuery.Length == 0) return;
+        searchCancel.Cancel(); searchRevision++; indexedQuery = "";
+        searchMatches = []; searchPending = false;
     }
     void EnsureSearch(string term)
     {
@@ -593,6 +622,7 @@ public sealed partial class MainWindow : Form
             if (immersiveVideo) ExitVideoPresentation();
             navigationVersion++;
             page = "首页"; group = "全部";
+            EnsureSearch(search.Text.Trim());
         }
         else
         {
@@ -606,28 +636,40 @@ public sealed partial class MainWindow : Form
     }
     async Task CompleteSearch(SearchDocument[]? cached, string term, int revision, int libraryRevision, CancellationToken cancel)
     {
-        HashSet<string> matches; SearchDocument[] documents = cached ?? [];
-        try
+        SearchDocument[] documents = cached ?? [];
+        HashSet<string> matches;
+        async Task<HashSet<string>> BuildAndFind()
         {
-            documents = cached ?? await Task.Run(() => { cancel.ThrowIfCancellationRequested(); return store.BrowsableMedia().Select(SearchDocument.From).ToArray(); }, cancel);
-            matches = await mediaSearch.FindAsync(documents, term, cancel);
+            // Build the snapshot and index without waiting for the UI to finish drawing the search page.
+            if (cached == null)
+                documents = await Task.Run(() => store.BrowsableMedia().Select(m =>
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    return SearchDocument.From(m);
+                }).ToArray(), cancel).ConfigureAwait(false);
+            return await mediaSearch.FindAsync(documents, term, cancel).ConfigureAwait(false);
         }
+
+        var query = BuildAndFind();
+        bool deferred = !query.IsCompleted;
+        try { matches = await query; }
         catch (OperationCanceledException) { return; }
         catch (Exception error)
         {
             Diagnostics.Log(store.DirectoryPath, error);
             matches = documents.Where(d => d.Text.Contains(term, StringComparison.OrdinalIgnoreCase)).Select(d => d.Id).ToHashSet();
         }
-        if (cancel.IsCancellationRequested || shuttingDown || IsDisposed || revision != searchRevision) return;
+        if (cancel.IsCancellationRequested || shuttingDown || IsDisposed || revision != searchRevision
+            || page != "首页" || search.Text.Trim() != term) return;
         if (libraryRevision != store.SearchRevision)
         {
-            indexedQuery = ""; searchStoreRevision = -1;
-            if (page is not "正在播放" and not "设置" and not "播放队列" and not "歌单与集合") Render();
+            ResetSearch();
+            if (IsHandleCreated) BeginInvoke(() => { if (!shuttingDown && !IsDisposed && page == "首页") Render(); });
             return;
         }
         searchDocuments = documents; searchDocumentsRevision = libraryRevision;
         searchMatches = matches; searchPending = false;
-        if (page is not "正在播放" and not "设置" and not "播放队列" and not "歌单与集合") Render();
+        if (deferred) Render();
     }
     void EmptyLibraryResult(string headingText)
     {
@@ -666,14 +708,21 @@ public sealed partial class MainWindow : Form
         // filter or an empty result in an existing library is a different state.
         bool emptyLibrary = page is "音乐库" or "视频库"
             && !LibrarySnapshot().Any(media => media.Kind == (page == "音乐库" ? "music" : "video"));
-        FlowLayoutPanel actions;
-        using (UiPerformance.Measure("library_actions", page)) actions = page is "音乐库" or "视频库" ? LibraryActions(mode, emptyLibrary) : Actions();
-        if (page == "首页")
-            foreach (var label in new[] { "全部", "继续观看", "最近播放", "最近添加" })
+        using (UiPerformance.Measure("library_actions", page))
+        {
+            if (page == "首页")
             {
-                string value = label; var tab = (UiButton)Button(label, () => { group = value; Render(); }, 96, 44); tab.Style = UiButtonStyle.Tab; tab.Selected = group == label; actions.Controls.Add(tab);
+                PageTabs(ref homeTabs, "结果分类", ["全部", "继续观看", "最近播放", "最近添加"], group,
+                    label => { if (group != label) { group = label; Render(); } });
+                if (search.Text.Trim().Length > 0)
+                {
+                    pageDescription.Text = searchPending ? "正在搜索…" : $"{visible.Count:N0} 项结果";
+                }
             }
-        else if (page is not ("音乐库" or "视频库") && visible.Count > 0) actions.Controls.Add(Button("播放全部", () => { if (visible.Count > 0) Play(visible[0]); }, 110, 40));
+            else if (page is "音乐库" or "视频库") LibraryActions(mode, emptyLibrary);
+            else if (visible.Count > 0)
+                Actions().Controls.Add(Button("播放全部", () => { if (visible.Count > 0) Play(visible[0]); }, 110, 40));
+        }
         if (emptyLibrary)
         {
             if (libraryTableHost != null) libraryTableHost.Visible = false;
@@ -705,7 +754,19 @@ public sealed partial class MainWindow : Form
         libraryGrid = grid; libraryAvailability = availability;
         ThemeGrid(grid, availability);
 
-        grid.CellValueNeeded += (_, e) => { if (e.RowIndex >= visible.Count) return; var m = visible[e.RowIndex]; bool held = HeldOffline(m); bool? file = e.ColumnIndex == 4 && !held ? availability.Get(m.Path, e.RowIndex) : null, cue = e.ColumnIndex != 4 || held ? null : m.Cue.Length == 0 ? true : availability.Get(m.Cue, e.RowIndex); e.Value = e.ColumnIndex switch { 0 => (m.Favorite ? "♥  " : "") + m.Title, 1 => m.Kind == "music" ? (m.Artist.Length > 0 ? m.Artist : "未知歌手") : m.Category, 2 => m.Kind == "music" ? AlbumName(m) : Path.GetFileName(m.Folder), 3 => DurationText(m.Duration), _ => m.CueTrackMissing ? "CUE 曲目已变更" : !m.InLibrary ? "文件已缺失" : HeldOffline(m) || file == false || cue == false ? "文件离线" : file != true || cue != true ? "检查中…" : m.Kind == "video" ? VideoStatusText(m, m.Id == videoListPlayingId) : m.FormatNote.Contains("混合") ? "混合流（有损播放）" : m.Cue != "" ? "CUE · " + m.Track : "音乐" }; };
+        grid.CellValueNeeded += (_, e) =>
+        {
+            if (e.RowIndex < 0 || e.RowIndex >= visible.Count) return;
+            var item = visible[e.RowIndex];
+            e.Value = e.ColumnIndex switch
+            {
+                0 => (item.Favorite ? "♥  " : "") + item.Title,
+                1 => item.Kind == "music" ? (item.Artist.Length > 0 ? item.Artist : "未知歌手") : item.Category,
+                2 => item.Kind == "music" ? AlbumName(item) : Path.GetFileName(item.Folder),
+                3 => DurationText(item.Duration),
+                _ => RowStatus(item, availability.Get(item, e.RowIndex))
+            };
+        };
         grid.Scroll += (_, e) => { if (e.ScrollOrientation == ScrollOrientation.VerticalScroll && videoDetails != null) CloseVideoDetails(false); };
         grid.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) Play(visible[e.RowIndex]); };
         grid.CellMouseDown += (_, e) => { if (e.RowIndex >= 0 && e.Button == MouseButtons.Right) { grid.CurrentCell = grid.Rows[e.RowIndex].Cells[0]; var menu = Menu(visible[e.RowIndex]); UiMenus.DisposeAfterClose(menu, this); menu.Show(Cursor.Position); } };
@@ -760,7 +821,7 @@ public sealed partial class MainWindow : Form
     }
     bool useCards = true;
     int playbackRequest;
-    static readonly SemaphoreSlim playbackProbeSlots = new(2, 2);
+    static readonly FileProbePool playbackProbes = new();
     CancellationTokenSource? playbackPreparation;
     void CancelPendingPlayback() { playbackRequest++; playbackPreparation?.Cancel(); }
     void RequestGpuWarmup()
@@ -773,7 +834,7 @@ public sealed partial class MainWindow : Form
         if (selectedIndex < 0 || selectedIndex >= source.Count || source[selectedIndex] is not { } selected)
             throw new FileNotFoundException("此项记录已失联，请重新添加对应文件。");
         if (HeldOffline(selected))
-            throw new FileNotFoundException("这个文件位于已暂停的网络位置。请在 设置 › 媒体目录 中启用后再播放。");
+            throw new FileNotFoundException("这个文件位于已暂停的网络位置。请在 设置 › 媒体库 › 媒体目录 中启用后再播放。");
         if (selected.Kind == "video") RequestGpuWarmup();
         int request = ++playbackRequest;
         int navigationAtRequest = navigationVersion;
@@ -794,18 +855,12 @@ public sealed partial class MainWindow : Form
             status.Text = "正在准备播放…"; messageUntil = DateTime.Now.AddSeconds(5);
             // Only the chosen occurrence must be available now. libmpv opens
             // the remaining files when reached, with its CUE load guard.
-            var work = Task.Run(async () =>
+            string? format = await playbackProbes.RunAsync(selection.Path, () =>
             {
-                await playbackProbeSlots.WaitAsync(token).ConfigureAwait(false);
-                try
-                {
-                    bool online = exists(selection.Path)
-                        && (selection.Cue.Length == 0 || !token.IsCancellationRequested && exists(selection.Cue));
-                    return online && !token.IsCancellationRequested ? WavPackInfo.Describe(selection.Path) : null;
-                }
-                finally { playbackProbeSlots.Release(); }
-            }, token);
-            string? format = await work.WaitAsync(token);
+                bool online = exists(selection.Path)
+                    && (selection.Cue.Length == 0 || !token.IsCancellationRequested && exists(selection.Cue));
+                return online && !token.IsCancellationRequested ? WavPackInfo.Describe(selection.Path) : null;
+            }, token, selection.Cue);
             if (Superseded()) return false;
             if (format == null || selection != (selected.Path, selected.Cue, selected.Kind))
                 throw new FileNotFoundException("文件暂时离线或位置已变更。请检查后重新播放。", selection.Path);
@@ -849,13 +904,13 @@ public sealed partial class MainWindow : Form
         Item("继续播放", () => Play(m, true));
         Item("下一首播放", () => Transport(() => player.Append(m, true), requiresEngine: false));
         Item("加入队列", () => Transport(() => player.Append(m, false), requiresEngine: false));
-        Item(m.Favorite ? "取消收藏" : "收藏", () => { m.Favorite = !m.Favorite; store.SaveMetadata(m); if (page == "收藏" || grid == null) Render(); else { int row = visible.IndexOf(m); if (row >= 0) grid.InvalidateRow(row); } });
+        Item(m.Favorite ? "取消收藏" : "收藏", () => { store.EditMedia(m, item => item.Favorite = !item.Favorite); if (page == "收藏" || grid == null) Render(); else { int row = visible.IndexOf(m); if (row >= 0) grid.InvalidateRow(row); } });
         if (m.Kind == "music")
         {
             Item("歌词…", () => ShowLyrics(m));
             var resume = new ToolStripMenuItem();
             void RefreshResume() { resume.Text = m.ResumeMusic ? "关闭此音频记忆进度" : "记忆此音频进度"; resume.Checked = m.ResumeMusic; }
-            resume.Click += (_, _) => Try(() => { m.ResumeMusic = !m.ResumeMusic; store.SaveMetadata(m); RefreshResume(); });
+            resume.Click += (_, _) => Try(() => { store.EditMedia(m, item => item.ResumeMusic = !item.ResumeMusic); RefreshResume(); });
             menu.Opening += (_, _) => RefreshResume();
             RefreshResume(); menu.Items.Add(resume);
         }
@@ -877,147 +932,27 @@ public sealed partial class MainWindow : Form
                 if (!ConfirmDestructive("重置观看进度", $"把“{m.Title}”的观看进度和状态恢复为未看？" + (player.Current?.Id == m.Id ? "\n\n正在播放的这个视频会先停止。" : ""), "重置")) return;
                 if (player.Current?.Id == m.Id) player.Clear(); store.ResetVideoProgress(m); Render();
             });
-            Item("设置分类", () => { var c = Prompt("分类（电影、剧集、纪录片、课程、家庭视频、音乐视频或自定义）", m.Category); if (c != null) { m.Category = c; store.SaveMetadata(m); Render(); } });
+            Item("设置分类", () => { var c = Prompt("分类（电影、剧集、纪录片、课程、家庭视频、音乐视频或自定义）", m.Category); if (c != null) { store.EditMedia(m, item => item.Category = c); Render(); } });
         }
-        Item("更换本地封面", () => { using var f = new OpenFileDialog { Filter = "图片|*.jpg;*.jpeg;*.png" }; if (f.ShowDialog() == DialogResult.OK) { using (var check = Image.FromFile(f.FileName)) { } m.CoverPath = Path.GetFullPath(f.FileName); store.SaveMetadata(m); footerMediaId = null; Render(); UpdatePlayerChrome(); } });
-        if (m.CoverPath.Length > 0) Item("使用自动封面", () => { m.CoverPath = ""; store.SaveMetadata(m); footerMediaId = null; Render(); UpdatePlayerChrome(); });
+        Item("更换本地封面", () => { using var f = new OpenFileDialog { Filter = "图片|*.jpg;*.jpeg;*.png" }; if (f.ShowDialog() == DialogResult.OK) { using (var check = Image.FromFile(f.FileName)) { } ChangeCover(m, Path.GetFullPath(f.FileName)); } });
+        if (m.CoverPath.Length > 0 || m.HeldCoverPath != null) Item("使用自动封面", () => ChangeCover(m, ""));
         if (ArtworkQuery.From(m) is { } artworkQuery && artwork.Credit(artworkQuery) is { } credit) Item("在线封面来源", () => ShowArtworkCredit(credit));
         Item("详情", () => { if (page == "视频库" && m.Kind == "video") { ShowVideoDetails(m); return; } ShowMediaDetails(m); });
         Item("重新定位文件…", () => { using var f = new OpenFileDialog { Title = "为“" + m.Title + "”选择新位置" }; if (f.ShowDialog() == DialogResult.OK) { var relinks = store.RelinkFile(m, f.FileName); if (relinks.Count > 0) player.ApplyVideoRelinks(relinks); RefreshCurrentPage(); if (m.Kind == "video") RequestVideoFileCheck(force: true); } });
         return menu;
     }
-    void Lists() => BuildCollectionsPage();
-    void NewList(bool videoList)
-    {
-        var n = PromptListName(videoList ? "新建视频集合" : "新建音乐歌单", "", videoList);
-        if (n != null)
-        {
-            store.State.Lists.Add(new MediaList { Name = n, Video = videoList });
-            store.SaveState();
-            Render();
-        }
-    }
-    void EditList(MediaList l)
-    {
-        using var dialog = new Form { Icon = Brand.AppIcon(), Font = BaseFont, Text = l.Name, AutoScaleMode = AutoScaleMode.None, Size = new Size((int)(620 * dpiFactor), (int)(560 * dpiFactor)), StartPosition = FormStartPosition.CenterParent, BackColor = BackColor, ForeColor = ForeColor };
-        var list = new UiListBox { Dock = DockStyle.Fill, AllowDrop = true, BackColor = UiTheme.Surface, ForeColor = ForeColor };
-        var availability = new GridFileAvailability(list);
-        list.RowDetail = (index, row) =>
-        {
-            if (!row.Media.InLibrary) return "文件已缺失";
-            if (row.Media.CueTrackMissing) return "CUE 曲目已变更";
-            bool? online = availability.Get(row.Media.Path, index);
-            bool? cue = row.Media.Cue.Length == 0 ? true : availability.Get(row.Media.Cue, index);
-            return online == false || cue == false ? "文件离线" : row.Detail;
-        };
-        void Refresh(int selection = -1)
-        {
-            list.BeginUpdate();
-            try
-            {
-                var lookup = store.Media.ToDictionary(media => media.Id);
-                list.Items.Clear();
-                foreach (var id in l.Items)
-                    list.Items.Add(lookup.TryGetValue(id, out var media) ? new MediaRow(media, media.Kind == "video" ? media.Category : media.Artist) : "文件已缺失的记录");
-                if (list.Items.Count > 0) list.SelectedIndex = Math.Clamp(selection, 0, list.Items.Count - 1);
-            }
-            finally { list.EndUpdate(); }
-        }
-        Refresh();
-        dialog.Padding = new Padding((int)(20 * dpiFactor));
-        var buttons = new GlassFlowPanel { Dock = DockStyle.Bottom, Height = 96, Padding = new Padding(0, 12, 0, 0) };
-        var playError = new Label { Dock = DockStyle.Bottom, Height = 28, ForeColor = UiTheme.Warning, BackColor = BackColor, Font = BaseFont, AutoEllipsis = true };
-        string noun = l.Video ? "集合" : "歌单";
-        int drag = -1; Point dragOrigin = Point.Empty;
-        string dragToken = Guid.NewGuid().ToString("N"); const string dragFormat = "HARMOVUE.PlaylistRow";
-        list.MouseDown += (_, e) => { drag = e.Button == MouseButtons.Left ? list.IndexFromPoint(e.Location) : -1; dragOrigin = e.Location; };
-        list.MouseMove += (_, e) =>
-        {
-            var threshold = new Rectangle(dragOrigin.X - SystemInformation.DragSize.Width / 2, dragOrigin.Y - SystemInformation.DragSize.Height / 2, SystemInformation.DragSize.Width, SystemInformation.DragSize.Height);
-            if (e.Button != MouseButtons.Left || drag < 0 || threshold.Contains(e.Location)) return;
-            try { list.DoDragDrop(new DataObject(dragFormat, dragToken), DragDropEffects.Move); }
-            finally { drag = -1; }
-        };
-        void DragEffect(object? sender, DragEventArgs e) => e.Effect = drag >= 0 && Equals(e.Data?.GetData(dragFormat), dragToken) ? DragDropEffects.Move : DragDropEffects.None;
-        list.DragEnter += DragEffect; list.DragOver += DragEffect;
-        list.DragDrop += (_, e) =>
-        {
-            if (drag < 0 || drag >= l.Items.Count || !Equals(e.Data?.GetData(dragFormat), dragToken)) return;
-            Point point = list.PointToClient(new Point(e.X, e.Y));
-            if (!list.ClientRectangle.Contains(point)) return;
-            int target = list.IndexFromPoint(point);
-            if (target < 0) target = l.Items.Count - 1;
-            if (target == drag) return;
-            var id = l.Items[drag]; l.Items.RemoveAt(drag); l.Items.Insert(target, id);
-            store.SaveState(); Refresh(target);
-        };
-        async void PlaySelection()
-        {
-            if (list.SelectedIndex < 0) return;
-            var lookup = store.Media.ToDictionary(media => media.Id);
-            var entries = l.Items.Select(id => lookup.GetValueOrDefault(id)).ToArray();
-            var selected = entries[list.SelectedIndex];
-            try { if (!await PrepareAndPlay(entries, list.SelectedIndex, selected is { Kind: "music", ResumeMusic: true } || selected is { Kind: "video", Position: > 0 })) return; }
-            catch (Exception error)
-            {
-                playError.Text = "无法播放：" + UserMessage(error);
-                return;
-            }
-            if (!dialog.IsDisposed) dialog.Close();
-        }
-        list.DoubleClick += (_, _) => Try(PlaySelection);
-        buttons.Controls.Add(Button("播放", PlaySelection));
-        buttons.Controls.Add(Button("改名", () => { var n = PromptListName("重命名" + noun, l.Name, l.Video, l); if (n != null) { l.Name = n; store.SaveState(); dialog.Text = n; } }));
-        buttons.Controls.Add(Button("移除所选", () => { int selected = list.SelectedIndex; if (selected >= 0) { l.Items.RemoveAt(selected); store.SaveState(); Refresh(selected); } }));
-        buttons.Controls.Add(Button("导出 M3U8", () => ExportList(l)));
-        buttons.Controls.Add(Button("删除" + noun, () =>
-        {
-            if (!ConfirmDestructive("删除" + noun, $"删除“{l.Name}”及其中的 {l.Items.Count} 项条目？\n\n只删除这个{noun}，歌曲、视频和收藏都会保留。此操作无法撤销。", "删除", dialog)) return;
-            store.State.Lists.Remove(l); store.SaveState(); dialog.Close(); Render();
-        }));
-        dialog.Controls.Add(list);
-        dialog.Controls.Add(playError);
-        dialog.Controls.Add(buttons);
-        foreach (Control child in dialog.Controls) child.Scale(new SizeF(dpiFactor, dpiFactor));
-        dialog.HandleCreated += (_, _) => UiTheme.WindowChrome(dialog);
-        dialog.ShowDialog(this);
-    }
-    void ExportList(MediaList l)
-    {
-        using var f = new SaveFileDialog { Filter = "M3U8|*.m3u8", FileName = l.Name + ".m3u8" };
-        if (f.ShowDialog() != DialogResult.OK)
-            return;
-        PlaylistFiles.Export(store, l, f.FileName);
-        status.Text = "已导出；M3U8 不保留 CUE 虚拟曲目边界。完整数据请使用备份。";
-    }
-    void ImportList()
-    {
-        using var f = new OpenFileDialog { Filter = "M3U / M3U8 歌单|*.m3u;*.m3u8" };
-        if (f.ShowDialog() != DialogResult.OK)
-            return;
-        _ = ImportPlaylistFile(f.FileName);
-    }
     string? lastNowId;
     void NowPlaying() => BuildNowPlaying();
-    void ChooseTrack(string type, string property)
+    void ChooseTrack(string property)
     {
-        using var json = JsonDocument.Parse(player.Engine.Get("track-list"));
-        var list = json.RootElement.EnumerateArray().Where(x => x.GetProperty("type").GetString() == type).ToArray();
-        var options=new List<Choice>{new("auto","自动选择")};if(type=="sub")options.Add(new("no","关闭字幕"));
-        foreach(var track in list){string Field(string name)=>track.TryGetProperty(name,out var v)?v.ToString():"";options.Add(new(Field("id"),string.Join(" · ",new[]{Field("id"),Field("title"),Field("lang"),Field("codec"),Field("external")=="True"?"外挂":""}.Where(v=>v.Length>0))));}
-        var id=Choose(type=="sub"?"选择字幕":"选择音轨",options,player.Engine.Get(property));
-        if (id != null)
-        {
-            player.SelectTrack(property, id);
-            if (player.Current is Media m)
-            {
-                if (property == "aid")
-                    m.Audio = id;
-                else
-                    m.Subtitle = id;
-                store.SaveMetadata(m);
-            }
-        }
+        bool sub = property == "sid";
+        var entry = player.TrackEntry;
+        if (entry == null) return;
+        var options = new List<Choice> { new("auto", "自动选择") };
+        if (sub) options.Add(new("no", "关闭字幕"));
+        foreach (var track in player.Tracks(property)) options.Add(new(track.Id, track.Label));
+        string? id = Choose(sub ? "选择字幕" : "选择音轨", options, player.Engine.Get(property));
+        if (id != null && entry == player.TrackEntry) player.SelectTrack(property, id);
     }
     void Chapters()
     {
@@ -1102,16 +1037,26 @@ public sealed partial class MainWindow : Form
         if (f.ShowDialog() == DialogResult.OK)
             _ = ScanRoot(f.SelectedPath);
     }
-    async Task ScanRoot(string root, bool checkVideoFiles = true)
+    async Task ScanRoot(string root, Root? existing = null, IReadOnlySet<string>? changed = null, bool automatic = false)
     {
-        if (shuttingDown || restoringLibrary) return;
+        if (shuttingDown || restoringLibrary || applyingDirectoryRenames != null) return;
         if (scan != null)
         {
             status.Text = "正在扫描，完成或取消后再添加目录。";
             return;
         }
-        if (!store.State.Roots.Any(r => r.Path.Equals(root, StringComparison.OrdinalIgnoreCase)))
-            store.State.Roots.Add(new Root { Path = root });
+        // Only an explicit Add/Open may create an entry. Retries and watch
+        // work retain the original object, including while a share wakes up.
+        var entry = existing ?? store.State.Roots.FirstOrDefault(r => Scanner.SameFolder(r.Path, root));
+        if (entry == null)
+        {
+            entry = new Root { Path = root };
+            store.State.Roots.Add(entry);
+        }
+        int generation = scanGeneration;
+        bool Current() => !shuttingDown && !restoringLibrary && generation == scanGeneration
+            && store.State.Roots.Contains(entry) && !entry.Paused && Scanner.SameFolder(entry.Path, root);
+        if (!Current()) return;
         scan = new();
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         scanCompletion = completion.Task;
@@ -1121,14 +1066,15 @@ public sealed partial class MainWindow : Form
             scanProgress.Take();
             using var availability = CancellationTokenSource.CreateLinkedTokenSource(scan.Token);
             availability.CancelAfter(TimeSpan.FromSeconds(8));
-            if (!await BackgroundPaths.DirectoryExistsAsync(root, availability.Token))
-                throw new DirectoryNotFoundException("媒体目录暂时离线。");
+            bool online = await BackgroundPaths.DirectoryExistsAsync(root, availability.Token);
+            if (!Current() || scan.IsCancellationRequested) throw new OperationCanceledException();
+            if (!online) throw new DirectoryNotFoundException("媒体目录暂时离线。");
             var moves = new Progress<List<VideoRelink>>(changes =>
             {
                 if (!shuttingDown && !restoringLibrary) player.ApplyVideoRelinks(changes);
             });
-            scanWork = Scanner.Scan(store, root, scanProgress, scan.Token, moves);
-            await scanWork;
+            await Scanner.Scan(store, root, scanProgress, scan.Token, moves, changed);
+            if (!Current()) throw new OperationCanceledException();
             status.Text = "扫描完成";
             DismissNotice(ScanNotice);
         }
@@ -1136,7 +1082,8 @@ public sealed partial class MainWindow : Form
         catch (Exception e)
         {
             try { Diagnostics.Log(store.DirectoryPath, e); } catch { }
-            ShowNotice(ScanNotice, $"扫描“{(Path.GetFileName(root.TrimEnd(Path.DirectorySeparatorChar)) is { Length: > 0 } name ? name : root)}”未完成：{UserMessage(e)}", NoticeLevel.Warning, "重新扫描", () => _ = ScanRoot(root), 0);
+            if (!Current() || automatic && e is DirectoryNotFoundException) { status.Text = "媒体目录暂时不可用。"; return; }
+            ShowNotice(ScanNotice, $"扫描“{(Path.GetFileName(root.TrimEnd(Path.DirectorySeparatorChar)) is { Length: > 0 } name ? name : root)}”未完成：{UserMessage(e)}", NoticeLevel.Warning, "重新扫描", () => _ = ScanRoot(root, entry), 0);
         }
         finally
         {
@@ -1145,9 +1092,9 @@ public sealed partial class MainWindow : Form
             {
                 if (!shuttingDown && !restoringLibrary)
                 {
-                    UpdateWatchers();
+                    if (existing == null) UpdateWatchers();
                     RefreshCurrentPage();
-                    if (checkVideoFiles) RequestVideoFileCheck(force: true);
+                    if (existing == null) RequestVideoFileCheck(force: true);
                 }
             }
             finally { completion.TrySetResult(); }
@@ -1164,32 +1111,19 @@ public sealed partial class MainWindow : Form
     {
         try
         {
-            var stale = store.State.Roots.Where(r => !r.Paused && r.MatroskaTags < Scanner.MatroskaTagsVersion).ToArray();
-            if (stale.Length == 0) return;
-            string[] matroska = store.BrowsableMedia().Select(m => m.Path).Where(Scanner.IsMatroskaPath).ToArray();
-            static string Prefix(string root)
+            int generation = scanGeneration;
+            foreach (var r in store.State.Roots.Where(r => !r.Paused && r.MatroskaTags < Scanner.MatroskaTagsVersion).ToArray())
             {
-                string prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-                return Path.EndsInDirectorySeparator(prefix) ? prefix : prefix + Path.DirectorySeparatorChar;
-            }
-            var pending = new List<Root>();
-            foreach (var r in stale)
-            {
-                string prefix = Prefix(r.Path);
-                if (matroska.Any(path => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))) pending.Add(r);
-                else r.MatroskaTags = Scanner.MatroskaTagsVersion;
-            }
-            if (pending.Count < stale.Length) store.SaveState();
-            foreach (var r in pending)
-            {
-                if (shuttingDown || restoringLibrary || scan != null || applyingDirectoryRenames != null || !store.State.Roots.Contains(r)) break;
-                using var probe = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-                bool online;
-                try { online = await BackgroundPaths.DirectoryExistsAsync(r.Path, probe.Token); }
-                catch (OperationCanceledException) { online = false; }
-                if (!online) continue;
-                if (shuttingDown || restoringLibrary || scan != null || applyingDirectoryRenames != null) break;
-                await ScanRoot(r.Path, checkVideoFiles: false);
+                if (shuttingDown || restoringLibrary || generation != scanGeneration || scan != null || applyingDirectoryRenames != null) break;
+                if (r.Paused || !store.State.Roots.Contains(r)) continue;
+                if (store.PendingMatroska(r.Path)) await ScanRoot(r.Path, r, automatic: true);
+                else
+                {
+                    int old = r.MatroskaTags;
+                    r.MatroskaTags = Scanner.MatroskaTagsVersion;
+                    try { store.SaveState(); }
+                    catch { r.MatroskaTags = old; throw; }
+                }
             }
         }
         catch (Exception error) { try { Diagnostics.Log(store.DirectoryPath, error); } catch { } }
@@ -1201,8 +1135,11 @@ public sealed partial class MainWindow : Form
         if (scan != null || applyingDirectoryRenames != null || shuttingDown || restoringLibrary) return;
         int generation = scanGeneration;
         var changes = watcher.TakeChanges();
+        // The periodic tick can coincide with a not-yet-due batch. Never
+        // consume and discard those paths simply because the root is watched.
+        bool scoped = (changedByWatcher || periodic) && !changes.NeedsFullCheck;
         if (changes.NeedsFullCheck || !changedByWatcher && !periodic) Scanner.ForgetCueScans(store);
-        else if (changedByWatcher) Scanner.InvalidateCueScans(store, changes.Paths);
+        else if (scoped && changes.Paths.Count != 0) Scanner.InvalidateCueScans(store, changes.Paths);
         if (changes.Renames.Length != 0)
         {
             using var renameRequest = new CancellationTokenSource();
@@ -1212,7 +1149,9 @@ public sealed partial class MainWindow : Form
                 var roots = store.State.Roots.Where(root => !root.Paused).Select(root => root.Path).ToArray();
                 if (player.Current is { } current && changes.Renames.Any(change => change.Before.Equals(current.Path, StringComparison.OrdinalIgnoreCase)))
                     player.SavePosition();
-                var relinked = await Task.Run(() => store.ApplyVideoRenames(changes.Renames, roots, renameRequest.Token), renameRequest.Token);
+                var moves = await Task.Run(() => Store.VerifyMoves(changes.Renames, roots, renameRequest.Token), renameRequest.Token);
+                if (shuttingDown || restoringLibrary || generation != scanGeneration) return;
+                var relinked = store.ApplyMoves(moves, renameRequest.Token);
                 if (!shuttingDown && !restoringLibrary && !renameRequest.IsCancellationRequested) player.ApplyVideoRelinks(relinked);
             }
             catch (OperationCanceledException) { }
@@ -1220,18 +1159,18 @@ public sealed partial class MainWindow : Form
             finally { applyingDirectoryRenames = null; }
         }
         if (shuttingDown || restoringLibrary || generation != scanGeneration) return;
-        RequestVideoFileCheck(force: true, changedPaths: changedByWatcher && !changes.NeedsFullCheck ? changes.Paths : null);
+        if (!scoped || changes.HasFolders) RefreshArtwork();
+        else if (changes.Paths.Count > 0) RefreshArtwork(changed: changes.Paths);
+        RequestVideoFileCheck(force: true, changedPaths: scoped && changedByWatcher ? changes.Paths : null,
+            filesOnly: !changes.HasFolders);
         foreach (var r in store.State.Roots.Where(r => !r.Paused).ToArray())
         {
             if (shuttingDown || restoringLibrary || generation != scanGeneration) break;
-            string prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(r.Path));
-            if (!Path.EndsInDirectorySeparator(prefix)) prefix += Path.DirectorySeparatorChar;
-            if (!changes.NeedsFullCheck)
-            {
-                if (periodic && watcher.IsWatching(r.Path)) continue;
-                if (changedByWatcher && !changes.Paths.Any(path => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))) continue;
-            }
-            await ScanRoot(r.Path, checkVideoFiles: false);
+            if (r.Paused || !store.State.Roots.Contains(r)) continue;
+            string prefix = Store.FolderPrefix(r.Path);
+            bool filtered = scoped && (changedByWatcher || watcher.IsWatching(r.Path));
+            if (filtered && !changes.Paths.Any(path => path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))) continue;
+            await ScanRoot(r.Path, r, filtered ? changes.Paths : null, automatic: changedByWatcher || periodic);
         }
     }
     static Bitmap DisplayCover(Image source)
@@ -1249,7 +1188,7 @@ public sealed partial class MainWindow : Form
         if (shuttingDown || box.IsDisposed) return;
         // Snapshot only the data needed for image I/O; no Media or Control is
         // accessed by the worker. A footer request survives browse-page changes.
-        var source = MakeCoverSource(m);
+        var source = CoverSource.From(m, store.DirectoryPath);
         if (!shownCovers.ContainsKey(box)) box.Disposed += (_, _) => shownCovers.Remove(box);
         shownCovers[box] = (m, completed);
         bool persistent = ReferenceEquals(box, footerCover) || ReferenceEquals(box, musicMiniCover);
@@ -1290,6 +1229,7 @@ public sealed partial class MainWindow : Form
     }
     async Task<Bitmap?> ReadCover(CoverSource source, CancellationToken cancel)
     {
+        var coverReadGate = coverReaders.ForWorker(source.Path, source.CoverPath);
         using (UiPerformance.Measure("cover_queue", source.Kind)) await coverReadGate.WaitAsync(cancel).ConfigureAwait(false);
         Bitmap? image = null;
         try
@@ -1305,13 +1245,8 @@ public sealed partial class MainWindow : Form
             }
             if (image == null && source.Kind == "video")
             {
-                string cache = MediaCache.EntryPath(source.CacheDirectory, source.Id, ".jpg");
-                image = TryCoverFile(cache);
-                if (image == null && File.Exists(source.Path))
-                {
-                    await Enrichment.Thumbnail(new Media { Id = source.Id, Path = source.Path, Kind = source.Kind }, source.CacheDirectory, cancel).ConfigureAwait(false);
-                    image = TryCoverFile(cache);
-                }
+                string? frame = await Enrichment.Thumbnail(source, cancel).ConfigureAwait(false);
+                if (frame != null) image = TryCoverFile(frame);
             }
             cancel.ThrowIfCancellationRequested();
             Bitmap? ready = image; image = null; return ready;
@@ -1355,8 +1290,8 @@ public sealed partial class MainWindow : Form
         CheckNotices();
         UpdateNoticeBanner();
     }
-    static string DurationText(double seconds) => double.IsFinite(seconds) && seconds > 0 ? Time(seconds) : "—";
-    static string Time(double s) => TimeSpan.FromSeconds(Math.Max(0, double.IsFinite(s) ? s : 0)).ToString(s >= 3600 ? @"hh\:mm\:ss" : @"mm\:ss");
+    internal static string DurationText(double seconds) => SafeValues.Seconds(seconds) > 0 ? Time(seconds) : "—";
+    static string Time(double s) => SafeValues.Clock(s);
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == (Keys.Control | Keys.F) && !immersiveVideo) { searchExpanded = true; LayoutChrome(); search.Focus(); search.SelectAll(); return true; }
@@ -1426,18 +1361,12 @@ public sealed partial class MainWindow : Form
             // a button, and Space should still mean play/pause afterwards.
             ButtonBase or SettingsToggle => key == Keys.Space && ShowFocusCues,
             TreeView or ListBox or ListView or TimelineSlider => key == Keys.Space || arrows,
-            _ => focused.Parent is AlbumTilePanel || focused is AlbumTilePanel ? key == Keys.Space || arrows : false,
+            _ => false,
         };
     }
     void EditShortcuts() => EditShortcutPreferences();
-    bool BitmapSubtitleSelected()
-    {
-        string tracks = player.ReadEngineProperty("track-list");
-        if (string.IsNullOrWhiteSpace(tracks)) return false;
-        using var doc = JsonDocument.Parse(tracks);
-        string codec = doc.RootElement.EnumerateArray().Where(t => t.GetProperty("type").GetString() == "sub" && t.TryGetProperty("selected", out var selected) && selected.GetBoolean()).Select(t => t.TryGetProperty("codec", out var c) ? c.GetString() ?? "" : "").FirstOrDefault() ?? "";
-        return codec is "hdmv_pgs_subtitle" or "dvd_subtitle" or "dvb_subtitle" or "xsub";
-    }
+    bool BitmapSubtitleSelected() => player.Tracks("sid").Any(track => track.Selected &&
+        track.Codec is "hdmv_pgs_subtitle" or "dvd_subtitle" or "dvb_subtitle" or "xsub");
     void SubtitleAppearance() => EditSubtitleAppearance();
     string? Prompt(string text, string value) => PromptSetting(text, value);
     void ResetVideoCoverFeedback()

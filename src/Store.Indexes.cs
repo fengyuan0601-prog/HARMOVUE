@@ -6,12 +6,62 @@ namespace LocalMedia;
 public sealed partial class Store
 {
     readonly Dictionary<string, int> byId = new(StringComparer.Ordinal);
-    readonly Dictionary<string, SortedSet<int>> byKey = new(StringComparer.Ordinal);
-    readonly Dictionary<string, SortedSet<int>> byPlainPath = new(StringComparer.OrdinalIgnoreCase);
-    readonly Dictionary<string, SortedSet<int>> byCue = new(StringComparer.OrdinalIgnoreCase);
-    readonly Dictionary<string, SortedSet<int>> byCueDeclaration = new(StringComparer.Ordinal);
-    readonly List<(string Key, string Path, string Cue, string Declaration)> indexedRows = [];
-    static string DeclarationKey(Media media) => System.IO.Path.GetFullPath(media.CueDeclaredPath.Length == 0 ? media.Path : media.CueDeclaredPath).ToUpperInvariant() + "|" + media.Cue.ToUpperInvariant() + "|" + media.Track;
+    readonly Dictionary<string, RowSet> byKey = new(StringComparer.Ordinal);
+    readonly Dictionary<string, RowSet> byPlainPath = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, RowSet> byCue = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string, RowSet> byCueDeclaration = new(StringComparer.Ordinal);
+    // Ordinary keys point at one row. Allocate an ordered set only for a
+    // multi-track sheet or a collision in a legacy library.
+    readonly record struct RowSet(int? Single, SortedSet<int>? Multiple = null)
+    {
+        public int Min => Multiple?.Min ?? Single ?? -1;
+        public int Count => Multiple?.Count ?? (Single.HasValue ? 1 : 0);
+        public IEnumerable<int> All => Multiple is { } many ? many : Single is int row ? [row] : [];
+    }
+
+    readonly List<RowKeys> indexedRows = [];
+    readonly record struct RowKeys(string Key, string Cue, string? Declaration)
+    {
+        internal static RowKeys For(Media m) => m.Cue.Length == 0 ? new(m.Path, "", null)
+            : new(m.Key, m.Cue, m.CueDeclaredPath.Length == 0 ? null
+                : Path.GetFullPath(m.CueDeclaredPath).ToUpperInvariant() + "|" + m.Cue.ToUpperInvariant() + "|" + m.Track);
+    }
+
+    // A physical file is identified by path, even if its track tag changes.
+    // Only virtual CUE tracks use the full key and an optional declared path.
+    int LookupRow(Media entry, out bool mapped)
+    {
+        mapped = false;
+        if (entry.Cue.Length == 0) return byPlainPath.GetValueOrDefault(entry.Path).Min;
+        string key = entry.Key;
+        if (byKey.TryGetValue(key, out var rows)) return rows.Min;
+        mapped = byCueDeclaration.TryGetValue(key, out var declared);
+        return declared.Min;
+    }
+
+    internal Media?[] ResolveIds(IReadOnlyList<string> ids)
+    {
+        var result = new Media?[ids.Count];
+        lock (gate)
+        {
+            EnsureIndexes();
+            for (int i = 0; i < ids.Count; i++)
+                if (byId.TryGetValue(ids[i], out int row)) result[i] = items[row];
+        }
+        return result;
+    }
+
+    internal List<Media> ResolveMedia(IReadOnlyList<Media> requested)
+    {
+        var result = new List<Media>(requested.Count);
+        lock (gate)
+        {
+            EnsureIndexes();
+            foreach (var entry in requested)
+                if (LookupRow(entry, out _) is int row and >= 0) result.Add(items[row]);
+        }
+        return result;
+    }
 
     public Media? FindById(string id)
     {
@@ -28,41 +78,41 @@ public sealed partial class Store
         byId.Clear(); byKey.Clear(); byPlainPath.Clear(); byCue.Clear(); byCueDeclaration.Clear(); indexedRows.Clear();
         for (int row = 0; row < items.Count; row++) AddIndex(row);
     }
-    static void AddRow(Dictionary<string, SortedSet<int>> index, string key, int row)
+    void Index(RowKeys keys, int row, bool add)
     {
-        if (!index.TryGetValue(key, out var rows)) index.Add(key, rows = []);
-        rows.Add(row);
-    }
-    static void RemoveRow(Dictionary<string, SortedSet<int>> index, string key, int row)
-    {
-        if (!index.TryGetValue(key, out var rows)) return;
-        rows.Remove(row);
-        if (rows.Count == 0) index.Remove(key);
+        void Change(Dictionary<string, RowSet> index, string key)
+        {
+            if (add && index.TryAdd(key, new(row))) return;
+            if (!index.TryGetValue(key, out var rows)) return;
+            if (rows.Multiple is { } many)
+            {
+                if (add) many.Add(row);
+                else if (many.Remove(row) && many.Count == 1) index[key] = new(many.Min);
+            }
+            else if (add && rows.Min != row) index[key] = new(null, [rows.Min, row]);
+            else if (!add && rows.Min == row) index.Remove(key);
+        }
+        if (keys.Cue.Length == 0) { Change(byPlainPath, keys.Key); return; }
+        Change(byKey, keys.Key);
+        Change(byCue, keys.Cue);
+        if (keys.Declaration != null) Change(byCueDeclaration, keys.Declaration);
     }
     void AddIndex(int row)
     {
-        var media = items[row]; string key = media.Key;
+        var media = items[row];
         byId[media.Id] = row;
-        AddRow(byKey, key, row);
-        AddRow(media.Cue.Length == 0 ? byPlainPath : byCue, media.Cue.Length == 0 ? media.Path : media.Cue, row);
-        string declaration = media.Cue.Length == 0 ? "" : DeclarationKey(media);
-        if (declaration.Length != 0) AddRow(byCueDeclaration, declaration, row);
-        indexedRows.Add((key, media.Path, media.Cue, declaration));
+        var keys = RowKeys.For(media);
+        Index(keys, row, true);
+        indexedRows.Add(keys);
     }
     void UpdateIndex(int row)
     {
-        var before = indexedRows[row]; var media = items[row]; string key = media.Key;
-        string declaration = media.Cue.Length == 0 ? "" : DeclarationKey(media);
-        if (before.Key == key && before.Path == media.Path && before.Cue == media.Cue && before.Declaration == declaration) return;
-        RemoveRow(byKey, before.Key, row);
-        RemoveRow(before.Cue.Length == 0 ? byPlainPath : byCue, before.Cue.Length == 0 ? before.Path : before.Cue, row);
-        if (before.Declaration.Length != 0) RemoveRow(byCueDeclaration, before.Declaration, row);
-        AddRow(byKey, key, row);
-        AddRow(media.Cue.Length == 0 ? byPlainPath : byCue, media.Cue.Length == 0 ? media.Path : media.Cue, row);
-        if (declaration.Length != 0) AddRow(byCueDeclaration, declaration, row);
-        indexedRows[row] = (key, media.Path, media.Cue, declaration);
+        var keys = RowKeys.For(items[row]);
+        if (indexedRows[row] == keys) return;
+        Index(indexedRows[row], row, false);
+        Index(keys, row, true);
+        indexedRows[row] = keys;
     }
-
 
     // Plain (non-CUE) records whose file lies under a media folder, keyed by
     // path, from the index rather than a copy of the whole library.
@@ -76,6 +126,26 @@ public sealed partial class Store
             foreach (var (path, rows) in byPlainPath)
                 if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) result[path] = items[rows.Min];
             return result;
+        }
+    }
+
+    internal bool PendingMatroska(string root)
+    {
+        string prefix = FolderPrefix(root);
+        lock (gate) return items.Any(m => m.Cue.Length == 0 && m.ProbeVersion < Scanner.MatroskaTagsVersion
+            && IsUnder(m.Path, prefix) && Scanner.IsMatroskaPath(m.Path));
+    }
+
+    // An edited source can belong to a sheet in its parent folder. Include
+    // offline and explicitly relocated sources even without a cached stamp.
+    internal string[] DependentSheets(IReadOnlySet<string> changed)
+    {
+        lock (gate)
+        {
+            EnsureIndexes();
+            return byCue.Where(sheet => sheet.Value.All.Any(row => IsUnderAny(items[row].Path, changed)
+                || items[row].CueDeclaredPath.Length != 0 && IsUnderAny(items[row].CueDeclaredPath, changed)))
+                .Select(sheet => sheet.Key).ToArray();
         }
     }
 
@@ -113,17 +183,29 @@ public sealed partial class Store
         string prefix = FolderPrefix(root);
         lock (gate)
         {
-            var released = new List<(Media Media, bool Hold, List<string> Subtitles, List<string>? Held)>();
+            var released = new List<(Media Media, Media Before)>();
+            bool Enabled(string path)
+            {
+                try { return IsUnder(System.IO.Path.GetFullPath(path), prefix); }
+                catch (Exception e) when (e is ArgumentException or NotSupportedException or IOException) { return false; }
+            }
             foreach (var media in items)
             {
-                bool hold = media.NetworkHold && IsUnder(media.Path, prefix) && (media.Cue.Length == 0 || IsUnder(media.Cue, prefix));
-                bool subtitles = media.HeldSubtitles?.Any(path => IsUnder(path, prefix)) == true;
-                if (!hold && !subtitles) continue;
-                released.Add((media, media.NetworkHold, media.ExternalSubtitles, media.HeldSubtitles));
+                bool hold = media.NetworkHold && Enabled(media.Path) && (media.Cue.Length == 0 || Enabled(media.Cue))
+                    && (!SafeValues.IsNetworkPath(media.CueDeclaredPath) || Enabled(media.CueDeclaredPath));
+                bool subtitles = media.HeldSubtitles?.Any(Enabled) == true;
+                bool cover = media.HeldCoverPath != null && Enabled(media.HeldCoverPath);
+                if (!hold && !subtitles && !cover) continue;
+                released.Add((media, media.Snapshot()));
                 if (hold) media.NetworkHold = false;
+                if (cover)
+                {
+                    if (media.CoverPath.Length == 0) media.CoverPath = media.HeldCoverPath!;
+                    media.HeldCoverPath = null;
+                }
                 if (subtitles)
                 {
-                    var back = media.HeldSubtitles!.Where(path => IsUnder(path, prefix)).ToList();
+                    var back = media.HeldSubtitles!.Where(Enabled).ToList();
                     media.ExternalSubtitles = media.ExternalSubtitles.Union(back, StringComparer.OrdinalIgnoreCase).ToList();
                     var rest = media.HeldSubtitles!.Except(back, StringComparer.OrdinalIgnoreCase).ToList();
                     media.HeldSubtitles = rest.Count == 0 ? null : rest;
@@ -133,7 +215,7 @@ public sealed partial class Store
             try { SaveCore(released.Select(r => r.Media), includeState: false); }
             catch
             {
-                foreach (var (media, hold, subtitles, held) in released) { media.NetworkHold = hold; media.ExternalSubtitles = subtitles; media.HeldSubtitles = held; }
+                foreach (var (media, before) in released) media.CopyLocations(before);
                 throw;
             }
             return released.Count;
@@ -163,48 +245,59 @@ public sealed partial class Store
                     change.After.CueDeclaredPath = declaration.Equals(destination, StringComparison.OrdinalIgnoreCase) ? "" : declaration;
                 }
                 change.After.Path = destination;
+                change.After.SourceKey = null;
             }
             var moved = changes.Select(c => c.Media.Id).ToHashSet(StringComparer.Ordinal);
-            var targets = new HashSet<string>(StringComparer.Ordinal);
-            var merges = new List<(Media Keep, Media Duplicate, Media Before)>();
+            var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var plan = new List<MediaEdit>();
             foreach (var change in changes)
             {
-                string key = change.After.Key;
+                var index = change.After.Cue.Length == 0 ? byPlainPath : byKey;
+                string key = RowKeys.For(change.After).Key;
                 if (!targets.Add(key)) throw new IOException("重新定位会产生重复记录；未更改现有资料。");
-                if (!byKey.TryGetValue(key, out var rows)) continue;
-                var others = rows.Select(row => items[row]).Where(m => !moved.Contains(m.Id)).ToArray();
-                if (others.Length == 0) continue;
-                if (others.Length > 1 || others[0].Kind != change.Media.Kind)
+                var others = index.TryGetValue(key, out var rows)
+                    ? rows.All.Select(row => items[row]).Where(m => !moved.Contains(m.Id)).ToArray() : [];
+                if (others.Length > 1 || others.Length == 1 && others[0].Kind != change.Media.Kind)
                     throw new IOException("目标文件已作为其他类型的记录在资料库中，无法合并；未更改现有资料。");
-                merges.Add((change.Media, others[0], change.Before));
+                change.After.NetworkHold = false;
+                if (others.Length != 0) MergeDuplicate(change.After, others[0]);
+                plan.Add(new(change.Media, change.After, others.FirstOrDefault()));
             }
-            var undo = new List<Action>();
-            try
-            {
-                foreach (var change in changes) { change.Media.Path = destination; change.Media.CueDeclaredPath = change.After.CueDeclaredPath; change.Media.NetworkHold = false; }
-                foreach (var (keep, duplicate, _) in merges)
-                {
-                    MergeDuplicate(keep, duplicate);
-                    undo.Add(ReplaceReferences(duplicate.Id, keep.Id));
-                }
-                var removed = merges.Select(m => m.Duplicate.Id).ToArray();
-                SaveCore(changes.Select(c => c.Media), removedIds: removed);
-                if (removed.Length > 0)
-                {
-                    var gone = removed.ToHashSet(StringComparer.Ordinal);
-                    items.RemoveAll(m => gone.Contains(m.Id));
-                    RebuildIndexes();
-                }
-                return merges.Select(m => new VideoRelink(m.Keep, m.Duplicate.Id)).ToList();
-            }
-            catch
-            {
-                for (int i = undo.Count - 1; i >= 0; i--) undo[i]();
-                foreach (var change in changes) CopyMergedFields(change.Media, change.Before);
-                RebuildIndexes();
-                throw;
-            }
+            return CommitEdits(plan).Where(m => m.RemovedId != null).ToList();
         }
+    }
+
+    sealed record MediaEdit(Media Keep, Media Updated, Media? Duplicate);
+
+    // Runs on the session owner, with gate held. A removed ID and all of its
+    // playlist and queue occurrences move in the very same SQLite transaction.
+    List<VideoRelink> CommitEdits(List<MediaEdit> plan, Media? resume = null)
+    {
+        var before = plan.Select(p => p.Keep.Snapshot()).ToArray();
+        var removed = plan.Where(p => p.Duplicate != null).Select(p => p.Duplicate!.Id).ToHashSet(StringComparer.Ordinal);
+        var undo = new Stack<Action>();
+        double position = State.Video.Position;
+        try
+        {
+            foreach (var (keep, updated, duplicate) in plan)
+            {
+                CopyMergedFields(keep, updated);
+                if (duplicate != null) undo.Push(ReplaceReferences(duplicate.Id, keep.Id));
+            }
+            if (resume != null && State.Video.Queue.ElementAtOrDefault(State.Video.Index) == resume.Id)
+                State.Video.Position = resume.Position;
+            SaveCore(plan.Select(p => p.Keep), removedIds: removed);
+        }
+        catch
+        {
+            foreach (var reverse in undo) reverse();
+            State.Video.Position = position;
+            for (int i = 0; i < plan.Count; i++) CopyMergedFields(plan[i].Keep, before[i]);
+            RebuildIndexes();
+            throw;
+        }
+        if (removed.Count != 0) { items.RemoveAll(m => removed.Contains(m.Id)); RebuildIndexes(); }
+        return plan.Select(p => new VideoRelink(p.Keep, p.Duplicate?.Id)).ToList();
     }
 
     // Two records for one file: keep the record that carries the history and
@@ -215,6 +308,11 @@ public sealed partial class Store
         keep.ApplyScanFields(duplicate);
         keep.Path = duplicate.Path; keep.CueDeclaredPath = duplicate.CueDeclaredPath;
         keep.VideoFileMissing = false; keep.NetworkHold = false;
+        if (duplicate.Extra != null)
+        {
+            keep.Extra = keep.Extra == null ? [] : new(keep.Extra);
+            foreach (var field in duplicate.Extra) keep.Extra.TryAdd(field.Key, field.Value);
+        }
         keep.Favorite |= duplicate.Favorite;
         keep.ResumeMusic |= duplicate.ResumeMusic;
         bool newer = duplicate.LastPlayed is DateTime date && (keep.LastPlayed == null || date > keep.LastPlayed);
@@ -230,14 +328,15 @@ public sealed partial class Store
         keep.Bookmarks = keep.Bookmarks.Concat(duplicate.Bookmarks).Distinct().Order().ToList();
         keep.ExternalSubtitles = keep.ExternalSubtitles.Union(duplicate.ExternalSubtitles, StringComparer.OrdinalIgnoreCase).ToList();
         if (duplicate.HeldSubtitles != null) keep.HeldSubtitles = (keep.HeldSubtitles ?? []).Union(duplicate.HeldSubtitles, StringComparer.OrdinalIgnoreCase).ToList();
-        if (keep.CoverPath.Length == 0) keep.CoverPath = duplicate.CoverPath;
+        if (keep.CoverPath.Length == 0 && keep.HeldCoverPath == null)
+            (keep.CoverPath, keep.HeldCoverPath) = (duplicate.CoverPath, duplicate.HeldCoverPath);
         if (keep.Category == "未分类") keep.Category = duplicate.Category;
         if (duplicate.Added < keep.Added) keep.Added = duplicate.Added;
         keep.DownloadedLyrics ??= duplicate.DownloadedLyrics;
         if (keep.LyricsDelayMilliseconds == 0) keep.LyricsDelayMilliseconds = duplicate.LyricsDelayMilliseconds;
         if (keep.SubCodepage == "auto") keep.SubCodepage = duplicate.SubCodepage;
-        if (keep.Audio == "auto") keep.Audio = duplicate.Audio;
-        if (keep.Subtitle == "auto") keep.Subtitle = duplicate.Subtitle;
+        if (keep.Audio == "auto") (keep.Audio, keep.AudioHint) = (duplicate.Audio, duplicate.AudioHint);
+        if (keep.Subtitle == "auto") (keep.Subtitle, keep.SubtitleHint) = (duplicate.Subtitle, duplicate.SubtitleHint);
         if (keep.SubDelay == 0) keep.SubDelay = duplicate.SubDelay;
         if (keep.AudioDelay == 0) keep.AudioDelay = duplicate.AudioDelay;
     }
@@ -246,15 +345,15 @@ public sealed partial class Store
     static void CopyMergedFields(Media target, Media source)
     {
         target.ApplyScanFields(source);
-        target.Path = source.Path; target.CueDeclaredPath = source.CueDeclaredPath;
-        target.VideoFileMissing = source.VideoFileMissing; target.NetworkHold = source.NetworkHold;
+        target.CopyLocations(source);
+        target.VideoFileMissing = source.VideoFileMissing; target.Extra = source.Extra;
         target.Favorite = source.Favorite; target.ResumeMusic = source.ResumeMusic; target.LastPlayed = source.LastPlayed;
         target.Position = source.Position; target.Watch = source.Watch; target.WatchManual = source.WatchManual;
-        target.WatchedSeconds = source.WatchedSeconds; target.Bookmarks = source.Bookmarks; target.ExternalSubtitles = source.ExternalSubtitles;
-        target.HeldSubtitles = source.HeldSubtitles;
-        target.CoverPath = source.CoverPath; target.Category = source.Category; target.Added = source.Added;
+        target.WatchedSeconds = source.WatchedSeconds; target.Bookmarks = source.Bookmarks;
+        target.Category = source.Category; target.Added = source.Added;
         target.DownloadedLyrics = source.DownloadedLyrics; target.LyricsDelayMilliseconds = source.LyricsDelayMilliseconds;
         target.SubCodepage = source.SubCodepage; target.Audio = source.Audio; target.Subtitle = source.Subtitle;
+        target.AudioHint = source.AudioHint; target.SubtitleHint = source.SubtitleHint;
         target.SubDelay = source.SubDelay; target.AudioDelay = source.AudioDelay;
     }
 

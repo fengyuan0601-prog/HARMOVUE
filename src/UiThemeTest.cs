@@ -20,6 +20,10 @@ internal static class UiThemeTest
             File.WriteAllLines(Path.Combine(data, "ui-theme-test.txt"), log);
             if (!ok) throw new Exception(label);
         }
+        Check(MainWindow.DurationText(25 * 3600 + 62.9) == "25:01:02"
+            && MainWindow.DurationText(3600) == "01:00:00" && MainWindow.DurationText(59.99) == "00:59", "elapsed time retains complete days");
+        Check(MainWindow.DurationText(double.NaN) == "—" && MainWindow.DurationText(double.MaxValue) == "—"
+            && MainWindow.DurationText(-1) == "—", "invalid media durations do not throw");
         static double Luminance(Color c)
         {
             static double Channel(int v) { double s = v / 255d; return s <= .04045 ? s / 12.92 : Math.Pow((s + .055) / 1.055, 2.4); }
@@ -32,6 +36,73 @@ internal static class UiThemeTest
         }
         static Color Blend(Color ink, Color glass, float strength) => Color.FromArgb(
             (int)(glass.R + (ink.R - glass.R) * strength), (int)(glass.G + (ink.G - glass.G) * strength), (int)(glass.B + (ink.B - glass.B) * strength));
+
+        static bool WhiteH(Bitmap image)
+        {
+            Color Pixel(double x, double y) => image.GetPixel((int)(image.Width * x), (int)(image.Height * y));
+            bool White(double x, double y) => Pixel(x, y) is { A: > 240, R: > 240, G: > 240, B: > 240 };
+            return White(.30, .35) && White(.50, .50) && White(.70, .65)
+                && Pixel(.5, .18) is { A: > 235, R: < 75, G: < 95, B: < 115 };
+        }
+        using (var mark = Brand.Mark())
+        using (var icon = Brand.AppIcon())
+        using (var shell = icon.ToBitmap())
+            Check(WhiteH(mark) && WhiteH(shell), "navigation, About and the Windows app share the white H on the dark tile");
+
+        using (var parent = new Form())
+        {
+            Control[] children = [new GlassTextBox(), new GlassDataGridView(), new GlassTreeView(), new UiComboBox()];
+            parent.Controls.AddRange(children);
+            _ = parent.Handle;
+            foreach (var child in children) _ = child.Handle;
+            Check(children.All(c => c.IsHandleCreated && c.Parent == parent),
+                "text, grid, tree and combo boxes create real child windows on the same parent");
+        }
+        using (var grid = new GlassDataGridView { AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, Width = 260 })
+        {
+            for (int col = 0; col < 5; col++) grid.Columns.Add(new GlassGridTextColumn());
+            MainWindow.FitLibraryColumns(grid);
+            Check(!grid.IsHandleCreated, "fitting a detached library table never forces a child window before parenting");
+        }
+
+        using (var shelf = new VirtualMediaShelf { VideoMode = true, Size = new Size(730, 410) })
+        {
+            shelf.SetItems(Enumerable.Range(0, 24).Select(i => new VirtualShelfItem(i.ToString(), "视频", "")).ToArray());
+            shelf.CreateControl();
+            shelf.PerformLayout();
+            int top = shelf.GetItemBounds(0).Top;
+            int last = shelf.VisibleItemIndices[^1];
+            shelf.Height = shelf.GetItemBounds(last).Bottom - 60;
+            shelf.RestoreViewport(last, 0, top, reveal: true);
+            Check(shelf.SelectedIndex == last && shelf.ClientRectangle.Contains(shelf.GetItemBounds(last)),
+                "return to video after transport appears: selected cover, title and detail remain in view");
+            shelf.RestoreViewport(0, 0, -28);
+            Check(shelf.GetItemBounds(0).Top == -28, "passive restore preserves the exact clipped top row");
+        }
+        var colors = new[] { Color.Red, Color.Green, Color.Blue, Color.Gold };
+        var art = colors.Select(color =>
+        {
+            var image = new Bitmap(120, 60);
+            using var g = Graphics.FromImage(image); g.Clear(color);
+            return image;
+        }).ToArray();
+        try
+        {
+            using var mosaic = MainWindow.CollectionImage(art);
+            using var single = MainWindow.CollectionImage(art[..2]);
+            Check(Enumerable.Range(0, 4).All(i => mosaic.GetPixel(120 + i % 2 * 240, 120 + i / 2 * 240).ToArgb() == colors[i].ToArgb())
+                && single.GetPixel(350, 350).ToArgb() == colors[0].ToArgb(),
+                "collection pictures follow item order and a partial group uses one complete cover");
+        }
+        finally { foreach (var image in art) image.Dispose(); }
+        using (var readOnly = new SettingsDialog("信息", "", new Size(480, 320), 1, Control.DefaultFont, acceptText: null))
+        using (var editable = new SettingsDialog("偏好", "", new Size(480, 320), 1, Control.DefaultFont))
+        {
+            Check(readOnly.CancelButton == readOnly.AcceptButton && readOnly.SaveButton.Text == "关闭",
+                "informational dialogs have a single close action for Enter and Escape");
+            Check(editable.CancelButton != editable.AcceptButton && editable.SaveButton.DialogResult == DialogResult.OK,
+                "settings editors keep separate explicit save and cancel actions");
+        }
 
         bool previous = UiTheme.IsLight;
         try
@@ -46,6 +117,8 @@ internal static class UiThemeTest
                 Color[] substrates = light ? [UiTheme.Glass, Color.FromArgb(244, 246, 249)] : [UiTheme.Glass, Color.FromArgb(12, 14, 17)];
                 if (UiTheme.HighContrast) substrates = [UiTheme.Surface];
                 double Min(Color ink) => substrates.Min(s => Ratio(ink, s));
+                Check(UiTheme.HighContrast || Min(UiTheme.Signal) >= 4.5 && Ratio(UiTheme.PrimaryInk, UiTheme.Signal) >= 4.5,
+                    $"{theme}: active tabs and primary actions stay readable");
                 Check(Min(UiTheme.Ink) >= 7, $"{theme}: ink on glass >= 7:1 ({Min(UiTheme.Ink):0.0})");
                 Check(Min(UiTheme.Muted) >= 4.5, $"{theme}: muted text on glass >= 4.5:1 ({Min(UiTheme.Muted):0.0})");
                 Check(Min(UiTheme.Warning) >= 4.5, $"{theme}: warning text on glass >= 4.5:1 ({Min(UiTheme.Warning):0.0})");

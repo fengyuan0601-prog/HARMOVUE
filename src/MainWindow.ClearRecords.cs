@@ -7,6 +7,14 @@ namespace LocalMedia;
 // Cancel focused. Media files are never touched.
 public sealed partial class MainWindow
 {
+    void ResetBrowser()
+    {
+        DisposeLibraryNavigationCache();
+        backStack.Clear(); videoReturn = null; pendingAnchor = null; searchReturn = null;
+        group = "全部"; libraryMode = "歌曲"; videoLibraryMode = "全部视频"; albumPreview = null;
+        railQueueDirty = true;
+    }
+
     async void ClearAllSessions()
     {
         if (restoringLibrary || shuttingDown) return;
@@ -37,9 +45,7 @@ public sealed partial class MainWindow
         bool done = await RunLibraryOperation("清空资料库", async () => backup = await Task.Run(store.ResetLibrary));
         if (!done || shuttingDown || IsDisposed) return;
         UpdateWatchers();
-        DisposeLibraryNavigationCache();
-        backStack.Clear(); videoReturn = null; pendingAnchor = null; searchReturn = null;
-        group = "全部"; libraryMode = "歌曲"; videoLibraryMode = "全部视频"; albumPreview = null;
+        ResetBrowser();
         RefreshQueue(); UpdatePlayerChrome();
         Navigate("音乐库");
         status.Text = $"资料库已清空。清空前的备份“{Path.GetFileName(backup)}”保存在数据文件夹，可在 恢复备份 中恢复。";

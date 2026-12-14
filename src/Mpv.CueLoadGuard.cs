@@ -27,7 +27,7 @@ public sealed partial class Mpv
         sealed record CueSource(Media Media, uint Track, string Path, string DeclaredPath, string Sheet, double Start, double? End);
         readonly ConcurrentDictionary<string, CueSource> paths = new(StringComparer.Ordinal);
         readonly ConcurrentDictionary<long, int> skipped = new();
-        static readonly SemaphoreSlim probeSlots = new(2, 2);
+        static readonly FileProbePool probes = new();
         readonly string prefix = "harmovue-cue://" + Guid.NewGuid().ToString("N") + "/";
         readonly CancellationTokenSource closing = new();
         readonly Store store;
@@ -99,19 +99,9 @@ public sealed partial class Mpv
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
             deadline.CancelAfter(TimeSpan.FromSeconds(12));
             CancellationToken token = deadline.Token;
-            var probe = Task.Run(async () =>
-            {
-                await probeSlots.WaitAsync(token).ConfigureAwait(false);
-                try
-                {
-                    // Recheck the indexed record after disk I/O in case a scan
-                    // or relink changed this occurrence while we were waiting.
-                    return !token.IsCancellationRequested && store.MatchesCue(cue.Media, cue.Path, cue.Sheet, cue.Start, cue.End)
-                        && !token.IsCancellationRequested && CueSheetMatches(cue) && !token.IsCancellationRequested
-                        && store.MatchesCue(cue.Media, cue.Path, cue.Sheet, cue.Start, cue.End);
-                }
-                finally { probeSlots.Release(); }
-            }, token);
+            // Recheck after disk I/O, in case a scan or relink changed this occurrence.
+            bool Current() => !token.IsCancellationRequested && store.MatchesCue(cue.Media, cue.Path, cue.Sheet, cue.Start, cue.End);
+            var probe = probes.RunAsync(cue.Sheet, () => Current() && CueSheetMatches(cue, token) && Current(), token, cue.Path);
             try
             {
                 while (!probe.Wait(20, token))
@@ -132,69 +122,16 @@ public sealed partial class Mpv
                 skipped.AddOrUpdate(entry.Value, 1, (_, count) => count + 1);
         }
 
-        // Read only the small CUE document. Never invoke Scanner.Cue here: it
-        // opens and probes every referenced audio file. Content is checked on
-        // every load, even if an editor preserved length and timestamp.
-        static bool CueSheetMatches(CueSource expected)
+        static bool CueSheetMatches(CueSource expected, CancellationToken token)
         {
             try
             {
-                using var input = new FileStream(expected.Sheet, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                const int limit = 2 * 1024 * 1024;
-                if (input.Length > limit) return false;
-                using var memory = new MemoryStream();
-                byte[] buffer = new byte[16384]; int read;
-                while ((read = input.Read(buffer)) != 0)
-                {
-                    if (memory.Length + read > limit) return false;
-                    memory.Write(buffer, 0, read);
-                }
-                byte[] bytes = memory.ToArray();
-                string document = MediaText.Decode(bytes, expected.Sheet);
-                var tracks = new List<(uint Track, string Path, double Start)>();
-                string audio = ""; uint? track = null; bool indexed = false;
-                foreach (string raw in document.Split('\n'))
-                {
-                    string line = raw.Trim();
-                    var file = System.Text.RegularExpressions.Regex.Match(line, "^FILE\\s+(?:\"([^\"]+)\"|(\\S+))", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                    if (file.Success)
-                    {
-                        // Same confinement as the scanner: a FILE outside the sheet's folder tree never matches.
-                        audio = Scanner.ResolveCueFile(expected.Sheet, file.Groups[1].Success ? file.Groups[1].Value : file.Groups[2].Value) ?? "";
-                        continue;
-                    }
-                    var number = System.Text.RegularExpressions.Regex.Match(line, @"^TRACK\s+(\d+)\s+AUDIO", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                    if (number.Success)
-                    {
-                        if (track.HasValue && !indexed) return false;
-                        if (!uint.TryParse(number.Groups[1].Value, out uint value) || audio.Length == 0) return false;
-                        track = value; indexed = false; continue;
-                    }
-                    var index = System.Text.RegularExpressions.Regex.Match(line, @"^INDEX\s+01\s+(\d+):(\d+):(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                    // Mirror Scanner.Cue: INDEX lines before the first AUDIO
-                    // track (e.g. a leading data track in a mixed-mode image)
-                    // belong to no indexed occurrence and are ignored.
-                    if (index.Success)
-                    {
-                        if (track is not uint current) continue;
-                        if (indexed || !int.TryParse(index.Groups[1].Value, out int minute)
-                            || !int.TryParse(index.Groups[2].Value, out int second) || second >= 60
-                            || !int.TryParse(index.Groups[3].Value, out int frame) || frame >= 75) return false;
-                        tracks.Add((current, audio, minute * 60d + second + frame / 75d)); indexed = true;
-                    }
-                }
-                if (!indexed || tracks.Count == 0 || tracks.Select(t => t.Path.ToUpperInvariant() + "|" + t.Track).Distinct().Count() != tracks.Count) return false;
-                for (int i = 0; i < tracks.Count; i++)
-                {
-                    var item = tracks[i];
-                    double? end = i + 1 < tracks.Count && tracks[i + 1].Path.Equals(item.Path, StringComparison.OrdinalIgnoreCase) ? tracks[i + 1].Start : null;
-                    if (end.HasValue && end <= item.Start) return false;
-                    if (item.Track == expected.Track && item.Path.Equals(expected.DeclaredPath, StringComparison.OrdinalIgnoreCase))
-                        return Math.Abs(item.Start - expected.Start) < .000001 && end == expected.End;
-                }
-                return false;
+                return Scanner.ReadCueSheet(expected.Sheet, token).Any(track => track.Number == expected.Track
+                    && track.Path.Equals(expected.DeclaredPath, StringComparison.OrdinalIgnoreCase)
+                    && Math.Abs(track.Start - expected.Start) < .000001 && track.End == expected.End);
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return false; }
+            catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException
+                or ArgumentException or NotSupportedException or System.Text.RegularExpressions.RegexMatchTimeoutException) { return false; }
         }
 
         public void Dispose()

@@ -178,7 +178,11 @@ public sealed partial class Mpv : IDisposable
         }
         finally { foreach (var p in strings) Marshal.FreeCoTaskMem(p); Marshal.FreeHGlobal(array); }
     }
-    public void Poll()
+    public void Poll() => Poll(0);
+
+    // Only off-screen workers wait. Once an event arrives, drain the rest
+    // without waiting again. Playback on the UI thread stays non-blocking.
+    internal void Poll(double firstWaitSeconds)
     {
         PollDrained = false;
         // Drain generously but within a small time budget: a burst of failing
@@ -186,7 +190,7 @@ public sealed partial class Mpv : IDisposable
         long started = Stopwatch.GetTimestamp();
         for (int i = 0; i < 1000 && (i < 100 || Stopwatch.GetElapsedTime(started).TotalMilliseconds < 8); i++)
         {
-            var e = Marshal.PtrToStructure<Event>(mpv_wait_event(Handle, 0));
+            var e = Marshal.PtrToStructure<Event>(mpv_wait_event(Handle, i == 0 ? firstWaitSeconds : 0));
             if (e.Id == 0)
             {
                 PollDrained = true;
@@ -266,12 +270,16 @@ public sealed partial class Playback : IDisposable
     // A native subtitle/audio-track refresh can enqueue its own demux seek.
     // Keep the latest explicit user seek until that refresh has settled, rather
     // than blocking the UI or allowing the older refresh to overwrite it.
-    sealed record SeekIntent(Media Media, long Generation, double Seconds, long RequestedAt);
+    // A native playlist id distinguishes two occurrences of the same file.
+    // The selection can change before START_FILE reaches the next UI tick.
+    sealed record SeekIntent(long Entry, double Seconds, long RequestedAt);
+    long? requestedEntry;
+    internal bool Opening => loading || requestedEntry.HasValue;
     SeekIntent? pendingSeek;
     long playbackGeneration, trackQuietUntil;
     const int TrackSettleMilliseconds = 250, MaximumSeekDeferralMilliseconds = 1000;
     static long TimestampAfter(long now, int milliseconds) => now + (long)(Stopwatch.Frequency * milliseconds / 1000d);
-    void CancelPendingSeek() { pendingSeek = null; trackQuietUntil = 0; playbackGeneration++; }
+    void CancelPendingSeek() { requestedEntry = null; pendingSeek = null; trackQuietUntil = 0; playbackGeneration++; }
     void TrackChanged() => trackQuietUntil = TimestampAfter(Stopwatch.GetTimestamp(), TrackSettleMilliseconds);
     bool stopAtEnd;
     public bool StopAtEnd
@@ -547,6 +555,7 @@ public sealed partial class Playback : IDisposable
             navigatingBack = false;
             Current = selected;
             SetCurrentOccurrence(index);
+            requestedEntry = currentEntry;
             loading = true;
             desiredPaused = paused;
             enginePropertyCache.Clear();
@@ -646,7 +655,11 @@ public sealed partial class Playback : IDisposable
         if (eventEntry.HasValue && !nativeOccurrences.TryGetValue(eventEntry.Value, out index)) return;
         if (id == 6 && index >= 0)
         {
+            // An automatic advance consumed the preceding end event. Its
+            // successor may already be idle by the time we see FILE_LOADED.
+            stagedEndedIndex = null;
             loading = true;
+            requestedEntry ??= eventEntry;
             readyOutputEntry = null;
         }
         if (id == 8 && index >= 0)
@@ -676,6 +689,7 @@ public sealed partial class Playback : IDisposable
                     enginePropertyCache.Clear();
                 }
             }
+            if (eventEntry == requestedEntry && (error < 0 || skippedCue)) CancelPendingSeek();
             if (Engine.EndReason is 0 or 4 && index >= 0) stagedEndedIndex = index;
             if ((error < 0 || skippedCue) && index >= 0)
             {
@@ -737,11 +751,11 @@ public sealed partial class Playback : IDisposable
     void ReconcileAfterOverflow()
     {
         Diagnostics.TracePlayback("native event queue overflow", Current?.Id ?? "", playbackGeneration);
-        if (Current == null || queueAccessStopped) { loading = false; awaitingOutputEntry = readyOutputEntry = null; return; }
+        if (Current == null || queueAccessStopped) { loading = false; requestedEntry = awaitingOutputEntry = readyOutputEntry = null; return; }
         enginePropertyCache.Clear();
         if (Engine.Get("idle-active") == "yes")
         {
-            awaitingOutputEntry = readyOutputEntry = null;
+            requestedEntry = awaitingOutputEntry = readyOutputEntry = null;
             loading = false;
             // A lost END_FILE must still let the staged window continue.
             if (Session.Index >= 0 && Session.Index < nativeQueue.Count) stagedEndedIndex = Session.Index;
@@ -749,11 +763,11 @@ public sealed partial class Playback : IDisposable
         }
         if (!TryNativeEntry(out long live) || !nativeOccurrences.TryGetValue(live, out int logical))
         {
-            awaitingOutputEntry = readyOutputEntry = null;
+            requestedEntry = awaitingOutputEntry = readyOutputEntry = null;
             loading = false;
             return;
         }
-        if (live != currentEntry) FileLoaded(logical);
+        if (live != currentEntry || live == requestedEntry) FileLoaded(logical);
         // If the core is already presenting this entry, its restart event may
         // have been among the dropped ones. Otherwise it is still to come.
         bool presenting = double.TryParse(Engine.Get("time-pos"), NumberStyles.Float, CultureInfo.InvariantCulture, out double position) && double.IsFinite(position);
@@ -770,13 +784,16 @@ public sealed partial class Playback : IDisposable
         // FILE_LOADED identifies the occurrence even when the event is polled
         // late. WASAPI or the video output can still be initializing here.
         // Update managed history now and defer native reads until restart.
-        CancelPendingSeek();
+        trackQuietUntil = 0;
+        playbackGeneration++;
         if (Session.Index != index && !navigatingBack) Session.History.Add(Session.Index);
         navigatingBack = false;
         if (Current != null) checkpointRecords.Add(Current);
         Session.Index = index;
         Current = candidate;
         SetCurrentOccurrence(index);
+        if (requestedEntry == currentEntry) requestedEntry = null;
+        if (pendingSeek?.Entry != (requestedEntry ?? currentEntry)) pendingSeek = null;
         ReleaseSubtitleLeases();
         Error = "";
         previous = -1;
@@ -797,13 +814,13 @@ public sealed partial class Playback : IDisposable
         if (!TryNativeEntry(out long live) || live != entry) return;
         RetireRelinkedOccurrence(Session.Index);
         RetireResumeOffsetOccurrence(Session.Index);
-        Safe(() => Engine.Set("sid", "auto"));
+        Safe(() => RestoreTrack("sid", candidate));
         ScheduleSubtitles();
-        Safe(() => Engine.Set("aid", candidate.Audio));
-        if (candidate.Subtitle != "auto") Safe(() => Engine.Set("sid", candidate.Subtitle));
+        Safe(() => RestoreTrack("aid", candidate));
         Safe(() => Engine.Set("sub-delay", candidate.SubDelay));
         Safe(() => Engine.Set("audio-delay", candidate.AudioDelay));
         TrackChanged();
+        if (pendingSeek is { } seek && seek.Entry == entry) pendingSeek = seek with { RequestedAt = Stopwatch.GetTimestamp() };
         EnsureSuccessors(Session.Index);
         ApplyRepeatPolicy();
         Changed?.Invoke();
@@ -976,24 +993,9 @@ public sealed partial class Playback : IDisposable
         if (session.Queue.Count == 0)
             return;
         int selectedIndex = Math.Clamp(logicalIndex ?? session.Index, 0, session.Queue.Count - 1);
-        var media = store.Media.ToDictionary(m => m.Id);
-        var list = new List<Media>();
-        var indexMap = new Dictionary<int, int>();
-        for (int oldIndex = 0; oldIndex < session.Queue.Count; oldIndex++)
-        {
-            if (!media.TryGetValue(session.Queue[oldIndex], out var item) || item.Kind != kind || item.NetworkHold) continue;
-            indexMap[oldIndex] = list.Count;
-            list.Add(item); // Retain duplicate occurrences and offline future entries.
-        }
-        if (list.Count == 0) throw new FileNotFoundException("保存的队列中已没有匹配的媒体，请从资料库重新选择。");
-        if (!indexMap.TryGetValue(selectedIndex, out int restoredIndex))
-        {
-            restoredIndex = indexMap.Where(pair => pair.Key > selectedIndex).Select(pair => pair.Value).DefaultIfEmpty(list.Count - 1).First();
-            resume = false;
-            positionOverride = null;
-        }
-        var history = session.History.Where(indexMap.ContainsKey).Select(i => indexMap[i]).ToList();
-        StartQueue(list, restoredIndex, resume, history, positionOverride, paused, preparedFormat);
+        var valid = session.Project(store.ResolveIds(session.Queue), item => !item.NetworkHold && item.Kind == kind, selectedIndex);
+        if (valid.Items.Count == 0) throw new FileNotFoundException("保存的队列中已没有匹配的媒体，请从资料库重新选择。");
+        StartQueue(valid.Items, valid.Index, valid.Selected && resume, valid.History, valid.Selected ? positionOverride : null, paused, preparedFormat);
     }
     // True while a saved queue exists but no native session has been built
     // from it yet (startup before resume, after Clear, or after the breaker).
@@ -1061,43 +1063,7 @@ public sealed partial class Playback : IDisposable
         string prepared = Subtitles.Prepare(path, Current.SubCodepage, Path.Combine(store.DirectoryPath, "cache"), out var lease);
         try { Engine.Command("sub-add", prepared, select ? "select" : "auto", Path.GetFileName(path), Subtitles.Language(Current.Path, path)); subtitleLeases.Add(lease); if (select) TrackChanged(); }
         catch { lease.Dispose(); throw; }
-        if (select && remember) { if (!Current.ExternalSubtitles.Contains(path, StringComparer.OrdinalIgnoreCase)) Current.ExternalSubtitles.Add(path); Current.Subtitle = Engine.Get("sid"); store.Save(); }
-    }
-    void LoadSubtitles()
-    {
-        ScheduleSubtitles();
-    }
-    void ChoosePreferredSubtitle()
-    {
-        if (Current?.Kind != "video") return;
-        if (Current.Subtitle == "auto")
-        {
-            var preferred = store.State.SubtitleLanguages.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(Subtitles.NormalizeLanguage).ToArray();
-            using var tracks = JsonDocument.Parse(Engine.Get("track-list"));
-            var subtitles = tracks.RootElement.EnumerateArray().Where(t => t.GetProperty("type").GetString() == "sub").ToArray();
-            int Score(JsonElement track)
-            {
-                string language = track.TryGetProperty("lang", out var lang) ? Subtitles.NormalizeLanguage(lang.GetString() ?? "") : "";
-                int rank = Array.IndexOf(preferred, language);
-                return (rank < 0 ? 1000 : rank * 10) + (track.TryGetProperty("default", out var def) && def.GetBoolean() ? 0 : 1);
-            }
-            if (subtitles.Length > 0) Engine.Set("sid", subtitles.OrderBy(Score).First().GetProperty("id").ToString());
-        }
-    }
-    public void ReloadSubtitles()
-    {
-        if (Current == null || Engine.Get("idle-active") == "yes") return;
-        using var tracks = JsonDocument.Parse(Engine.Get("track-list"));
-        foreach (var track in tracks.RootElement.EnumerateArray())
-            if (track.GetProperty("type").GetString() == "sub" && track.TryGetProperty("external", out var external) && external.GetBoolean()) Engine.Command("sub-remove", track.GetProperty("id").ToString());
-        ReleaseSubtitleLeases();
-        Current.Subtitle = "auto"; Engine.Set("sid", "auto"); ScheduleSubtitles(); TrackChanged(); store.SaveMetadata(Current);
-    }
-    public void SelectTrack(string property, string value)
-    {
-        if (property is not ("sid" or "aid")) throw new ArgumentException("Only subtitle and audio tracks can be selected here.", nameof(property));
-        Engine.Set(property, value);
-        if (Current != null && !loading) TrackChanged();
+        if (select && remember) RememberSubtitle(Current, path);
     }
     public void Seek(double seconds)
     {
@@ -1105,6 +1071,12 @@ public sealed partial class Playback : IDisposable
         if (Current == null) return;
         RestoreAfterEndTimer();
         seconds = Math.Max(0, seconds);
+        long now = Stopwatch.GetTimestamp();
+        if ((requestedEntry ?? (loading ? currentEntry : null)) is long next)
+        {
+            pendingSeek = new(next, seconds, now);
+            return;
+        }
         // At natural EOF mpv may already have unloaded the file. Recreate the
         // saved occurrence at the requested position before attempting a seek;
         // retain the established queue, its history and the user's pause flag.
@@ -1113,18 +1085,18 @@ public sealed partial class Playback : IDisposable
             StartSession(Current.Kind, false, seconds, Engine.Get("pause") == "yes");
             return;
         }
-        long now = Stopwatch.GetTimestamp();
-        if (pendingSeek != null || now < trackQuietUntil)
+        if (currentEntry is not long active) return;
+        if (pendingSeek != null || now < trackQuietUntil || !TryNativeEntry(out long live) || live != active)
         {
-            pendingSeek = new SeekIntent(Current, playbackGeneration, seconds, now);
+            pendingSeek = new(active, seconds, now);
             return;
         }
         SendSeek(Current, seconds);
     }
     void DispatchPendingSeek()
     {
-        if (pendingSeek is not { } intent) return;
-        if (intent.Generation != playbackGeneration || !ReferenceEquals(Current, intent.Media) || loading || Engine.Get("idle-active") == "yes")
+        if (pendingSeek is not { } intent || Opening) return;
+        if (Current == null || intent.Entry != currentEntry || !TryNativeEntry(out long live) || live != intent.Entry)
         { pendingSeek = null; return; }
         long now = Stopwatch.GetTimestamp();
         bool expired = now >= TimestampAfter(intent.RequestedAt, MaximumSeekDeferralMilliseconds);
@@ -1133,7 +1105,7 @@ public sealed partial class Playback : IDisposable
         // forever by the timer. A later user seek can always make a fresh request.
         pendingSeek = null;
         trackQuietUntil = 0;
-        SendSeek(intent.Media, intent.Seconds);
+        SendSeek(Current, intent.Seconds);
     }
     void SendSeek(Media media, double seconds)
     {

@@ -9,7 +9,7 @@ namespace LocalMedia;
 public static class PlaylistFiles
 {
     public sealed record ImportResult(List<MediaList> Lists, int Offline, int Skipped);
-    sealed record Prepared(MediaList Music, MediaList Video, List<Media> Pending, int Offline, int Skipped);
+    sealed record Prepared(string Name, List<Media> Entries, int Offline, int Skipped);
 
     // A local playlist grants access to the local files it lists. Nothing is
     // fetched from the network: URLs, UNC paths (\host\share\...) and
@@ -32,11 +32,10 @@ public static class PlaylistFiles
         string full = Path.GetFullPath(file);
         string directory = Path.GetDirectoryName(full)!;
         string? share = SafeValues.IsNetworkPath(full) ? Path.GetPathRoot(full) : null;
-        var music = new MediaList { Name = Path.GetFileNameWithoutExtension(file) };
-        var video = new MediaList { Name = music.Name, Video = true };
         var found = new Dictionary<string, Media>(StringComparer.OrdinalIgnoreCase);
-        var pending = new List<Media>();
+        var entries = new List<Media>();
         int offline = 0, skipped = 0;
+        using var reader = new Enrichment.ProbeSession();
         foreach (string line in MediaText.DecodePlaylist(File.ReadAllBytes(full), directory).Split('\n').Select(s => s.Trim()).Where(s => s.Length > 0 && !s.StartsWith('#')))
         {
             cancel.ThrowIfCancellationRequested();
@@ -52,56 +51,56 @@ public static class PlaylistFiles
                 }
                 if (SafeValues.IsNetworkPath(value) && !SameShare(value, share)) { skipped++; continue; }
                 string path = Path.GetFullPath(value, directory);
-                if (SafeValues.IsNetworkPath(path) && !SameShare(path, share)) { skipped++; continue; }
-                if (!Scanner.Extensions.Contains(Path.GetExtension(path))) { skipped++; continue; }
+                if (!Scanner.IsMediaPath(path) || !AllowedEntry(path, directory)) { skipped++; continue; }
                 // Prefer the physical-file record; M3U cannot identify a CUE virtual boundary.
                 if (!found.TryGetValue(path, out var media))
                 {
-                    media = store.FindPlainRecord(path);
-                    if (media == null)
-                    {
-                        media = File.Exists(path) ? Scanner.Read(path) : new Media { Path = path, Title = Path.GetFileNameWithoutExtension(path), Kind = Scanner.IsVideoPath(path) ? "video" : "music" };
-                        pending.Add(media);
-                    }
+                    var known = store.FindPlainRecord(path);
+                    media = known?.NetworkHold == true || !File.Exists(path)
+                        ? known ?? new Media { Path = path, Title = Path.GetFileNameWithoutExtension(path), Kind = Scanner.IsVideoPath(path) ? "video" : "music" }
+                        : Scanner.ReadForOpen(store, path, reader, cancel);
                     found[path] = media;
                 }
                 if (!media.Online) offline++;
-                (media.Kind == "video" ? video : music).Items.Add(media.Id);
+                entries.Add(media);
             }
             catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException or NotSupportedException or UriFormatException) { skipped++; }
         }
-        return new(music, video, pending, offline, skipped);
+        return new(Path.GetFileNameWithoutExtension(file), entries, offline, skipped);
+    }
+
+    internal static bool AllowedEntry(string path, string folder)
+    {
+        string root = Path.GetPathRoot(path)!;
+        string prefix = Store.FolderPrefix(folder);
+        if (!root.Equals(Path.GetPathRoot(prefix), StringComparison.OrdinalIgnoreCase) && FileProbePool.Remote(path)) return false;
+        return Scanner.DirectPath(path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? prefix : root, path);
     }
 
     static bool SameShare(string path, string? share) =>
         share != null && string.Equals(Path.GetPathRoot(path), share, StringComparison.OrdinalIgnoreCase);
 
-    static ImportResult Commit(Store store, Prepared prepared)
-    {
-        var (music, video, pending, offline, skipped) = prepared;
-        store.Upsert(pending);
-        // Upsert may have matched an existing record by path: list its id.
-        var ids = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var media in pending)
-            if (store.FindPlainRecord(media.Path) is { } stored && stored.Id != media.Id) ids[media.Id] = stored.Id;
-        if (ids.Count > 0)
-            foreach (var list in new[] { music, video }) list.Items = list.Items.Select(id => ids.GetValueOrDefault(id, id)).ToList();
-        var lists = new[] { music, video }.Where(l => l.Items.Count > 0).ToList();
-        if (lists.Count == 2) { music.Name += " · 音乐"; video.Name += " · 视频"; }
-        store.State.Lists.AddRange(lists); store.Save();
-        return new(lists, offline, skipped);
-    }
+    static ImportResult Commit(Store store, Prepared prepared) =>
+        new(store.ImportPlaylist(prepared.Name, prepared.Entries), prepared.Offline, prepared.Skipped);
 
     public static void Export(Store store, MediaList list, string file)
     {
-        var lines = new List<string> { "#EXTM3U", "# HARMOVUE: CUE virtual boundaries are not represented in M3U8; use a database backup for complete data." };
-        foreach (string id in list.Items)
-            if (store.FindById(id) is { } media)
+        if (!Scanner.IsPlaylistPath(file)) throw new IOException("请选择以 .m3u8 或 .m3u 结尾的歌单文件。");
+        AtomicOutput.Write(file, stage =>
+        {
+            using var stream = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            using var output = new StreamWriter(stream, new UTF8Encoding(false, true));
+            output.WriteLine("#EXTM3U");
+            output.WriteLine("# HARMOVUE: CUE virtual boundaries are not represented in M3U8; use a database backup for complete data.");
+            foreach (var media in store.ResolveIds(list.Items))
             {
+                if (media == null) continue;
+                if (media.Path.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0)
+                    throw new IOException("歌单中有无效文件路径，无法导出。");
                 string title = media.Title.Replace('\r', ' ').Replace('\n', ' ');
-                lines.Add("#EXTINF:" + ((int)media.Duration).ToString(CultureInfo.InvariantCulture) + "," + title);
-                lines.Add(media.Path);
+                output.WriteLine("#EXTINF:" + ((long)SafeValues.Seconds(media.Duration)).ToString(CultureInfo.InvariantCulture) + "," + title);
+                output.WriteLine(media.Path);
             }
-        File.WriteAllLines(file, lines, new UTF8Encoding(false));
+        });
     }
 }

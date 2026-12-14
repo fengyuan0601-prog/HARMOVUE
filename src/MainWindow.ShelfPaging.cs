@@ -5,7 +5,7 @@ namespace LocalMedia;
 
 public sealed partial class MainWindow
 {
-    static readonly SemaphoreSlim shelfProbeSlots = new(2, 2);
+    static readonly FileProbePool shelfProbes = new();
     int videoShelfPage, musicShelfPage;
     string videoShelfKey = "", musicShelfKey = "";
     readonly Dictionary<string, (VirtualMediaShelf Shelf, string Source)> libraryShelves = [];
@@ -15,7 +15,21 @@ public sealed partial class MainWindow
     internal static string ShelfSignature(IEnumerable<VirtualShelfItem> items)
     {
         var hash = new HashCode(); int count = 0;
-        foreach (var item in items) { hash.Add(item.Id); hash.Add(item.Title); hash.Add(item.Detail); count++; }
+        void Cover(Media m) => hash.Add((m, m.Path, m.CoverPath, m.Size, m.ModifiedUtc, m.NetworkHold, m.CueTrackMissing));
+        foreach (var item in items)
+        {
+            hash.Add(item.Id); hash.Add(item.Title); hash.Add(item.Detail); count++;
+            if (item.Tag is ShelfAlbum album)
+            {
+                foreach (var track in album.Items) hash.Add((track, track.Id));
+                if (album.Items.FirstOrDefault() is { } first) Cover(first);
+            }
+            if (item.Tag is CollectionTile tile)
+            {
+                hash.Add(tile.List);
+                foreach (var medium in tile.Art) Cover(medium);
+            }
+        }
         return count + ":" + hash.ToHashCode().ToString("x8");
     }
     string ShelfSource(string key, int index) => $"{key}|{index}|{store.Revision}|{searchRevision}|{searchPending}";
@@ -70,17 +84,14 @@ public sealed partial class MainWindow
         };
         foreach (Control target in targets) target.ContextMenuStrip = context;
     }
-    Task<Bitmap?> LoadShelfCover(VirtualMediaShelf shelf, VirtualShelfItem item, Media media, CancellationToken cancel)
+    async Task<Bitmap?> LoadShelfCover(VirtualMediaShelf shelf, VirtualShelfItem item, Media media, CancellationToken cancel)
     {
-        var source = MakeCoverSource(media);
-        string cue = media.Cue; bool missing = media.CueTrackMissing; bool held = HeldOffline(media);
-        return Task.Run(async () =>
-        {
-            cancel.ThrowIfCancellationRequested();
-            bool online = !missing && !held && File.Exists(source.Path) && (cue.Length == 0 || File.Exists(cue));
-            if (!cancel.IsCancellationRequested && !shelf.IsDisposed && shelf.IsHandleCreated)
-                try { shelf.BeginInvoke((Action)(() => { if (!shelf.IsDisposed && !cancel.IsCancellationRequested) shelf.UpdateDetail(item.Id, online ? item.Detail : "文件离线"); })); } catch (InvalidOperationException) { }
-            return await ReadCover(source, cancel).ConfigureAwait(false);
-        }, cancel);
+        var source = CoverSource.From(media, store.DirectoryPath);
+        string cue = media.Cue;
+        bool online = !media.CueTrackMissing && !HeldOffline(media) &&
+            await shelfProbes.RunAsync(source.Path, () => File.Exists(source.Path) && (cue.Length == 0 || File.Exists(cue)), cancel, cue);
+        cancel.ThrowIfCancellationRequested();
+        shelf.UpdateDetail(item.Id, online ? item.Detail : "文件离线");
+        return await Task.Run(() => ReadCover(source, cancel), cancel);
     }
 }

@@ -26,7 +26,7 @@ public sealed partial class MainWindow
     void TogglePlayback()
     {
         if (shuttingDown || restoringLibrary) return;
-        if (player.Current == null || player.Engine.Get("idle-active") == "yes")
+        if (player.Current == null || !player.Opening && player.Engine.Get("idle-active") == "yes")
             _ = ResumeWithFeedback(player.Current?.Kind ?? store.State.Active, player.Current == null);
         else Transport(player.Toggle);
     }
@@ -34,7 +34,7 @@ public sealed partial class MainWindow
     void SeekPlayback(double seconds)
     {
         if (shuttingDown || restoringLibrary || player.Current == null) return;
-        if (player.Engine.Get("idle-active") == "yes")
+        if (!player.Opening && player.Engine.Get("idle-active") == "yes")
             _ = ResumeWithFeedback(player.Current.Kind, false, seconds, player.Engine.Get("pause") == "yes");
         else Transport(() => player.Seek(seconds));
     }
@@ -44,7 +44,7 @@ public sealed partial class MainWindow
         try
         {
             var session = kind == "video" ? store.State.Video : store.State.Music;
-            var entries = session.Queue.Select(store.FindById).ToArray();
+            var entries = store.ResolveIds(session.Queue);
             if (entries.Length == 0 || entries.All(entry => entry == null))
             {
                 CancelPendingPlayback();

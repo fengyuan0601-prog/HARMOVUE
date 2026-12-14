@@ -14,7 +14,6 @@ public sealed partial class MainWindow
     string videoSort = "标题";
     string? detailId;
     Panel? videoDetails;
-    string? videoListPlayingId;
     UiMotion? detailMotion;
 
     VideoBrowseContext VideoContext() => new(videoLibraryMode, group, search.Text.Trim(), videoSort);
@@ -84,7 +83,7 @@ public sealed partial class MainWindow
         {
             int start = videoShelfPage * VideoPageSize;
             if (index >= start && index < start + shelf.ItemCount)
-                shelf.RestoreViewport(index - start, top >= start && top < start + shelf.ItemCount ? top - start : -1, anchor!.Value.Offset);
+                shelf.RestoreViewport(index - start, top >= start && top < start + shelf.ItemCount ? top - start : -1, anchor!.Value.Offset, restoreVideoFocus);
         }
         else if (grid is { RowCount: > 0 } table && index >= 0)
         {
@@ -98,19 +97,6 @@ public sealed partial class MainWindow
             DisplayVideoDetails(visible[detailIndex], takeFocus: restoreVideoFocus || detailHadFocus, animate: false);
         if (restoreVideoFocus && videoDetails == null) ((Control?)cards ?? grid)?.Focus();
         restoreVideoFocus = false;
-    }
-
-    void SetVideoListPlaying(string? id)
-    {
-        if (videoListPlayingId == id) return;
-        string? previous = videoListPlayingId;
-        videoListPlayingId = id;
-        if (page != "视频库" || grid == null) return;
-        foreach (string? key in new[] { previous, id })
-        {
-            int row = VideoIndex(key);
-            if (row >= 0 && row < grid.RowCount) grid.InvalidateRow(row);
-        }
     }
 
     Media? SelectedVideo(bool inViewport = false)
@@ -227,9 +213,10 @@ public sealed partial class MainWindow
         content.Controls.Add(panel);
         panel.BringToFront();
 
-        int height = P(196), width = Math.Min(P(410), content.ClientSize.Width - P(16));
+        int available = content.ClientSize.Width - Math.Max(0, content.Padding.Right - content.Padding.Left);
+        int height = P(196), width = Math.Min(P(410), available - P(16));
         if (width < P(170)) { CloseVideoDetails(false); return; }
-        int right = Math.Max(P(8), content.ClientSize.Width - width - P(18));
+        int right = Math.Max(P(8), available - width - P(18));
         int x = cards == null ? right : source.Right + P(10);
         if (cards != null && x > right)
         {

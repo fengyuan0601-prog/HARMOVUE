@@ -41,7 +41,7 @@ public sealed partial class Playback
         nativeAliases.Clear(); stagedEndedIndex = null; relinkedCurrentIndex = null; resumeOffsetIndex = null;
         currentSource = null; currentEntry = null; currentPosition = 0; fillCursor = 0;
         consecutiveOpenFailures = 0; queueAccessStopped = false;
-        awaitingOutputEntry = readyOutputEntry = null;
+        requestedEntry = awaitingOutputEntry = readyOutputEntry = null;
         segmentLoopEntry = manualAbLoopEntry = null;
     }
 
@@ -141,7 +141,11 @@ public sealed partial class Playback
             AddNative(logical); EnsureSuccessors(logical);
             PruneAfterForwardBlock(logical);
             ApplyRepeatPolicy(nativeQueue[logical]);
+            long target = logicalEntries[logical];
+            bool playing = !loading && currentEntry == target && TryNativeEntry(out long live) && live == target;
             Engine.Set("playlist-pos", nativeOrder.BinarySearch(logical));
+            // Reassigning the active playlist position is a native no-op.
+            requestedEntry = playing ? null : target;
         }
         finally { Engine.Set("pause", paused ? "yes" : "no"); }
     }
@@ -201,7 +205,12 @@ public sealed partial class Playback
     {
         if (queueAccessStopped || !Engine.PollDrained || !stagedEndedIndex.HasValue) return;
         if (Engine.Get("idle-active") != "yes") { stagedEndedIndex = null; return; }
-        int ended = stagedEndedIndex.Value; stagedEndedIndex = null;
+        // A short successor can start and finish between Poll and the idle
+        // query. Drain those events before inferring a gap in the playlist.
+        int ended = stagedEndedIndex.Value;
+        Engine.Poll();
+        if (!Engine.PollDrained || loading || stagedEndedIndex != ended) return;
+        stagedEndedIndex = null;
         if (Current == null || StopAtEnd || endTimerHeld || Current.Kind == "video" && !store.State.AutoNext) return;
         int next = ended + 1;
         if (next >= nativeQueue.Count)

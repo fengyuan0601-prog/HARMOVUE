@@ -77,6 +77,22 @@ static class LibraryDataTest
             string exported = Path.Combine(fixture, "exported.m3u8"); PlaylistFiles.Export(store, music, exported);
             var imported = PlaylistFiles.Import(store, exported);
             Check(imported.Lists.Single().Items.SequenceEqual(music.Items) && store.Media.Count == 3, "M3U8 order/duplicates/offline identities round-trip; title newline sanitized");
+            string sentinel = Path.Combine(fixture, "not-a-playlist.flac");
+            File.WriteAllText(sentinel, "keep me");
+            try { PlaylistFiles.Export(store, music, sentinel); } catch (IOException) { }
+            Check(File.ReadAllText(sentinel) == "keep me", "export refuses to overwrite a media file");
+            try { store.Backup(sentinel); } catch (IOException) { }
+            Check(File.ReadAllText(sentinel) == "keep me", "backup refuses to overwrite a media file");
+            string previous = File.ReadAllText(exported);
+            var track = store.FindById(firstId)!;
+            string originalPath = track.Path;
+            try
+            {
+                track.Path += "\r\ninjected.mp3";
+                try { PlaylistFiles.Export(store, music, exported); } catch (IOException) { }
+            }
+            finally { track.Path = originalPath; }
+            Check(File.ReadAllText(exported) == previous, "invalid path cannot inject rows or truncate an existing export");
             string sidecar = Path.Combine(fixture, "manual.srt"); File.WriteAllText(sidecar, subtitle);
             var m = store.Media.First(m => m.Id == firstId); m.ExternalSubtitles = [sidecar, fixture + "-sibling\\keep.srt"];
             m.CoverPath = Path.Combine(fixture, "selected-cover.jpg"); m.ResumeMusic = true;
@@ -154,6 +170,37 @@ static class LibraryDataTest
             File.AppendAllText(audio, "changed source size");
             Scan();
             Check(progress.Paths.Contains(sheet) && track.Size == new FileInfo(audio).Length, "managed source change invalidates CUE scan stamp");
+            var root = new Root { Path = incremental, MatroskaTags = Scanner.MatroskaTagsVersion };
+            cueStore.State.Roots.Add(root);
+            string other = Path.Combine(incremental, "unrelated.flac");
+            File.WriteAllText(other, "not a media file");
+            progress.Paths.Clear();
+            File.AppendAllText(audio, "updated again");
+            var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { audio };
+            Scanner.Scan(cueStore, incremental, progress, default, null, changed).GetAwaiter().GetResult();
+            Check(progress.Paths.Contains(sheet) && track.Size == new FileInfo(audio).Length
+                && !progress.Paths.Any(p => p.Contains("unrelated")), "a scoped source update revisits its sheet only, keeping the original CUE ID");
+            progress.Paths.Clear();
+            root.Paused = true;
+            Scanner.Scan(cueStore, incremental, progress, default, null, changed).GetAwaiter().GetResult();
+            Check(progress.Paths.Count == 0, "a paused media folder cannot be scanned by delayed watcher work");
+        }
+
+        string retry = Path.Combine(data, "matroska-retry");
+        Directory.CreateDirectory(retry);
+        string damaged = Path.Combine(retry, "unfinished.mkv");
+        File.WriteAllText(damaged, "waiting for download");
+        using (var repair = new Store(Path.Combine(data, "retry-store")))
+        {
+            var root = new Root { Path = retry, MatroskaTags = 1 };
+            repair.State.Roots.Add(root);
+            var original = new Media { Path = damaged, Kind = "music", Artist = "Keep",
+                Size = new FileInfo(damaged).Length, ModifiedUtc = File.GetLastWriteTimeUtc(damaged) };
+            repair.Upsert([original]);
+            var log = new ScanEvents();
+            Scanner.Scan(repair, retry, log, default).GetAwaiter().GetResult();
+            Check(root.MatroskaTags < Scanner.MatroskaTagsVersion && original.Artist == "Keep" && log.Paths.Any(p => p.StartsWith("跳过")),
+                "an unreadable legacy Matroska file keeps both its tags and its pending refresh");
         }
 
         LyricsVideoLibraryTest.Run(data, Check);

@@ -61,8 +61,14 @@ public sealed partial class MainWindow
         rail.Material = GlassMaterial.Rail;
         rail.CornerRadius = 26;
         rail.SurfaceInset = new Padding(10, 14, 0, 14);
-        // The queue drawer overlays the page, so it uses the same floating rail
-        // material (mirrored): content beneath reads as covered, not cut off.
+        var mark = Brand.Mark();
+        nav.Disposed += (_, _) => mark.Dispose();
+        nav.Paint += (_, e) =>
+        {
+            float scale = nav.DeviceDpi / 96f;
+            e.Graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            e.Graphics.DrawImage(mark, 32 * scale, 27 * scale, 42 * scale, 42 * scale);
+        };
         var drawer = (GlassCanvas)nowRail;
         drawer.BackColor = UiTheme.Sidebar; drawer.Material = GlassMaterial.Rail;
         drawer.CornerRadius = 26; drawer.SurfaceInset = new Padding(0, 14, 10, 14);
@@ -90,10 +96,10 @@ public sealed partial class MainWindow
         search.LostFocus += (_, _) => { if (search.Text.Length == 0) { searchExpanded = false; LayoutChrome(); } };
         searchShell.Paint += (_, e) => UiTheme.Glyph(e.Graphics, UiTheme.Search, new Rectangle((int)(11 * DeviceDpi / 96f), 0, (int)(24 * DeviceDpi / 96f), searchShell.Height), UiTheme.Muted, 11);
         searchShell.Resize += (_, _) => LayoutSearch();
-        pageHeading.Font = OwnedFont(24); pageHeading.ForeColor = UiTheme.Ink;
+        pageHeading.Font = OwnedFont(22, FontStyle.Bold); pageHeading.ForeColor = UiTheme.Ink;
         pageDescription.Font = OwnedFont(9);
         toolbar.Controls.Add(searchShell); toolbar.Controls.Add(pageHeading); toolbar.Controls.Add(pageDescription);
-        addMediaButton = new UiButton { Text = "导入", Glyph = UiTheme.Add, AccessibleName = "打开文件或添加媒体目录", Style = UiButtonStyle.Secondary, Font = OwnedFont(9.5f), Width = 88, Height = 40 };
+        addMediaButton = new UiButton { Text = "导入", Glyph = UiTheme.Add, AccessibleName = "打开文件或添加媒体目录", Style = UiButtonStyle.Primary, Font = OwnedFont(9.5f), Width = 88, Height = 40 };
         addMediaButton.Click += (_, _) => ShowAddMediaMenu(); toolbar.Controls.Add(addMediaButton);
         toolbar.Resize += (_, _) => LayoutHeader();
         status.ForeColor = UiTheme.Muted; status.Font = OwnedFont(8); status.Height = 20; status.Padding = new Padding(44, 0, 20, 0); status.Visible = false;
@@ -151,7 +157,7 @@ public sealed partial class MainWindow
         int P(float n) => (int)(n * scale);
         for (int index = 0; index < navigationButtons.Count; index++)
         {
-            int top = index == 4 ? Math.Max(P(356), nav.ClientSize.Height - P(94)) : P(32 + index * 76 + (index >= 2 ? 16 : 0));
+            int top = index == 4 ? Math.Max(P(379), nav.ClientSize.Height - P(92)) : P(82 + index * 72 + (index >= 2 ? 8 : 0));
             navigationButtons[index].SetBounds(P(21), top, P(64), P(66));
         }
     }
@@ -254,13 +260,13 @@ public sealed partial class MainWindow
         var media = player.Current;
         playerBar.Visible = media != null;
         now.Text = media?.Title ?? "尚未播放";
-        footerSubtitle.Text = media?.Artist ?? "";
+        footerSubtitle.Text = media == null ? "" : media.Artist.Length > 0 ? media.Artist : Path.GetExtension(media.Path).TrimStart('.').ToUpperInvariant();
         if (transportPlay != null)
         {
             string glyph = player.Paused ? UiTheme.Play : UiTheme.Pause;
             string? playingVideo = media?.Kind == "video" && glyph == UiTheme.Pause ? media.Id : null;
             if (libraryShelves.TryGetValue("video", out var videoShelf)) videoShelf.Shelf.SetPlayingVideo(playingVideo);
-            SetVideoListPlaying(playingVideo);
+            SetListPlaying(glyph == UiTheme.Pause ? media?.Id : null);
             if (transportPlay.Glyph != glyph) { transportPlay.Glyph = glyph; transportPlay.Invalidate(); }
             shuffleButton.Selected = store.State.Shuffle; repeatButton.Selected = store.State.Repeat != "off";
             lyricsShortcut.Enabled = media?.Kind == "music";
@@ -284,6 +290,44 @@ public sealed partial class MainWindow
         _ => ["标题", "歌手 / 分类", "专辑 / 文件夹", "时长", "状态"],
     };
     LibraryChromeEnvironment? appliedGridTheme;
+    string? listPlayingId;
+    void SetListPlaying(string? id)
+    {
+        if (listPlayingId == id) return;
+        var previous = listPlayingId;
+        listPlayingId = id;
+        if (grid == null || !grid.Visible || grid.FirstDisplayedScrollingRowIndex < 0) return;
+        int first = grid.FirstDisplayedScrollingRowIndex;
+        int end = Math.Min(Math.Min(visible.Count, grid.RowCount), first + grid.DisplayedRowCount(true));
+        for (int row = first; row < end; row++)
+            if (visible[row].Id == id || visible[row].Id == previous) grid.InvalidateRow(row);
+    }
+
+    string RowStatus(Media m, bool? online)
+    {
+        if (m.CueTrackMissing) return "CUE 曲目已变更";
+        if (!m.InLibrary) return "文件已缺失";
+        if (online != true) return online == false ? "文件离线" : "检查中…";
+        if (m.Kind == "video") return VideoStatusText(m, m.Id == listPlayingId);
+        if (m.FormatNote.Contains("混合")) return "混合流（有损播放）";
+        if (m.Cue.Length != 0) return "CUE · " + m.Track;
+        return m.Id == listPlayingId ? "播放中" : "音乐";
+    }
+
+    internal static void FitLibraryColumns(DataGridView table)
+    {
+        // A minimum wider than the current fill column forces an HWND. Before
+        // parenting, creation fails and Acrylic shows through the GDI cells.
+        if (!table.IsHandleCreated || table.Columns.Count < 5) return;
+        float scale = table.DeviceDpi / 96f;
+        table.Columns[3].MinimumWidth = (int)(85 * scale);
+        table.Columns[4].MinimumWidth = (int)(105 * scale);
+        float width = table.ClientSize.Width / scale;
+        table.Columns[2].Visible = width >= 720;
+        table.Columns[1].Visible = width >= 520;
+        table.Columns[4].Visible = width >= 360;
+    }
+
     void ThemeGrid(DataGridView table, GridFileAvailability availability, bool initialize = true)
     {
         string[] headings = GridHeadings(page);
@@ -306,18 +350,31 @@ public sealed partial class MainWindow
         table.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.False;
         table.RowTemplate.Height = (int)(55 * DeviceDpi / 96f); table.AllowUserToResizeRows = false;
         table.Columns[0].FillWeight = 38; table.Columns[1].FillWeight = 20; table.Columns[2].FillWeight = 22; table.Columns[3].FillWeight = 9; table.Columns[4].FillWeight = 14;
-        table.Columns[3].MinimumWidth = (int)(78 * DeviceDpi / 96f);
-        void FitColumns()
+        table.Columns[3].DefaultCellStyle.Alignment = table.Columns[3].HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleRight;
+        if (initialize)
         {
-            int logicalWidth = (int)(table.ClientSize.Width * 96f / table.DeviceDpi);
-            table.Columns[2].Visible = logicalWidth >= 720;
-            table.Columns[1].Visible = logicalWidth >= 520;
-            table.Columns[4].Visible = logicalWidth >= 360;
+            table.HandleCreated += (_, _) => FitLibraryColumns(table);
+            table.SizeChanged += (_, _) => FitLibraryColumns(table);
+            table.DpiChangedAfterParent += (_, _) => FitLibraryColumns(table);
         }
-        if (initialize) table.SizeChanged += (_, _) => FitColumns();
-        FitColumns();
+        FitLibraryColumns(table);
 
         for (int i = 0; i < headings.Length; i++) table.Columns[i].HeaderText = headings[i];
-        if (initialize) table.CellFormatting += (_, e) => { if (e.RowIndex >= 0 && e.RowIndex < visible.Count && e.ColumnIndex == 4) { var m = visible[e.RowIndex]; e.CellStyle!.ForeColor = m.CueTrackMissing || availability.Get(m.Path, e.RowIndex) == false || m.Cue.Length != 0 && availability.Get(m.Cue, e.RowIndex) == false ? UiTheme.Warning : UiTheme.Muted; } };
+        if (initialize) table.RowPostPaint += (_, e) =>
+        {
+            if (e.RowIndex >= visible.Count || visible[e.RowIndex].Id != listPlayingId || UiTheme.HighContrast) return;
+            float s = table.DeviceDpi / 96f;
+            e.Graphics.FillRectangle(UiTheme.SharedBrush(UiTheme.Signal), e.RowBounds.Left + 2 * s, e.RowBounds.Top + 14 * s, 3 * s, e.RowBounds.Height - 28 * s);
+        };
+        if (initialize) table.CellFormatting += (_, e) =>
+        {
+            if (e.RowIndex < 0 || e.RowIndex >= visible.Count) return;
+            var item = visible[e.RowIndex];
+            bool playing = item.Id == listPlayingId;
+            if (e.ColumnIndex == 4)
+                e.CellStyle!.ForeColor = availability.Get(item, e.RowIndex) == false ? UiTheme.Warning : UiTheme.Muted;
+            if (playing && e.ColumnIndex is 0 or 4 && !UiTheme.HighContrast)
+                e.CellStyle!.ForeColor = e.CellStyle.SelectionForeColor = UiTheme.Signal;
+        };
     }
 }

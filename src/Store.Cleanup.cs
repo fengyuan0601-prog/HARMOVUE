@@ -32,22 +32,11 @@ public sealed partial class Store
         lock (gate)
         {
             EnsureIndexes();
-            var remove = targets.Where(ContainsRecord).ToList();
-            if (remove.Count == 0) return 0;
-            var ids = remove.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+            var ids = targets.Where(ContainsRecord).Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+            if (ids.Count == 0) return 0;
             var lists = State.Lists.Select(list => (list, Items: list.Items.ToList())).ToArray();
-            var sessions = new[] { State.Music, State.Video }.Select(s => (s, Queue: s.Queue.ToList(), s.Index, s.Position, History: s.History.ToList())).ToArray();
-            foreach (var list in State.Lists) list.Items.RemoveAll(ids.Contains);
-            foreach (var session in new[] { State.Music, State.Video })
-            {
-                if (!session.Queue.Any(ids.Contains)) continue;
-                string? current = session.Queue.ElementAtOrDefault(session.Index);
-                int before = session.Queue.Take(Math.Max(0, session.Index)).Count(id => !ids.Contains(id));
-                session.Queue.RemoveAll(ids.Contains);
-                if (current == null || ids.Contains(current)) session.Position = 0;
-                session.Index = session.Queue.Count == 0 ? 0 : Math.Min(before, session.Queue.Count - 1);
-                session.History.Clear(); // History holds queue positions that no longer line up.
-            }
+            var sessions = new[] { State.Music, State.Video }.Select(s => (s, s.Queue, s.Index, s.Position, s.History)).ToArray();
+            State.PruneReferences((id, _) => !ids.Contains(id));
             try { SaveCore([], removedIds: ids); }
             catch
             {
@@ -58,7 +47,7 @@ public sealed partial class Store
             }
             items.RemoveAll(m => ids.Contains(m.Id));
             RebuildIndexes();
-            return remove.Count;
+            return ids.Count;
         }
     }
 }

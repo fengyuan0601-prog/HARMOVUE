@@ -36,8 +36,7 @@ internal sealed record LyricsContent(string Text, List<(double Time, string Text
 
 internal static class LocalLyrics
 {
-    const int MaximumBytes = 2 * 1024 * 1024;
-    static readonly SemaphoreSlim slots = new(2, 2);
+    static readonly FileProbePool readers = new();
     static readonly Regex stamp = new(@"\[(\d{1,5}):(\d{1,2}(?:[.:]\d{1,5})?)\]", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
     static readonly Regex wordStamp = new(@"<\d{1,5}:\d{1,2}(?:[.:]\d{1,5})?>", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
     public static Task<LyricsContent> ReadTrackAsync(string mediaPath, SavedLyrics? downloaded, CancellationToken cancel) =>
@@ -70,31 +69,13 @@ internal static class LocalLyrics
         return new LyricsContent(text, lines.OrderBy(line => line.Time).ToList(), trackRelative);
     }
 
-    public static async Task<LyricsContent> ReadAsync(string mediaPath, CancellationToken cancel)
-    {
-        var work = Task.Run(async () =>
+    public static Task<LyricsContent> ReadAsync(string mediaPath, CancellationToken cancel) =>
+        readers.RunAsync(mediaPath, () =>
         {
-            await slots.WaitAsync(cancel).ConfigureAwait(false);
-            try
-            {
-                cancel.ThrowIfCancellationRequested();
-                string path = Path.ChangeExtension(mediaPath, ".lrc");
-                if (!File.Exists(path)) path = Path.ChangeExtension(mediaPath, ".txt");
-                if (!File.Exists(path)) return new LyricsContent("没有本地歌词", []);
-                using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                if (source.Length > MaximumBytes) throw new IOException("歌词文件超过 2 MiB，无法显示。");
-                using var bytes = new MemoryStream();
-                var buffer = new byte[16384];
-                int count;
-                while ((count = await source.ReadAsync(buffer, cancel).ConfigureAwait(false)) != 0)
-                {
-                    if (bytes.Length + count > MaximumBytes) throw new IOException("歌词文件超过 2 MiB，无法显示。");
-                    bytes.Write(buffer, 0, count);
-                }
-                return Parse(MediaText.Decode(bytes.ToArray()), timed: true, trackRelative: false, cancel);
-            }
-            finally { slots.Release(); }
+            string path = Path.ChangeExtension(mediaPath, ".lrc");
+            if (!File.Exists(path)) path = Path.ChangeExtension(mediaPath, ".txt");
+            if (!File.Exists(path)) return new LyricsContent("没有本地歌词", []);
+            var bytes = MediaText.ReadBounded(path, "歌词文件", cancel);
+            return Parse(MediaText.Decode(bytes), timed: true, trackRelative: false, cancel);
         }, cancel);
-        return await work.WaitAsync(cancel).ConfigureAwait(false);
-    }
 }

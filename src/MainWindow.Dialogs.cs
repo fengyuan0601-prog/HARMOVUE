@@ -67,13 +67,22 @@ public sealed partial class MainWindow
     internal static string VideoStatusText(Media m, bool playing) => playing ? "播放中" : m.Watch == "未看完" && m.Position > 0 ? $"未看完 · {Time(m.Position)}" : m.Watch;
     internal static string SizeText(long bytes) => bytes <= 0 ? "未知" : bytes >= 1L << 30 ? $"{bytes / (double)(1L << 30):0.0#} GB" : bytes >= 1L << 20 ? $"{bytes / (double)(1L << 20):0.0} MB" : $"{Math.Max(1, bytes / 1024):N0} KB";
 
+    // Older probes stored both labels even on files with only one stream.
+    static string CodecText(string value)
+    {
+        const string audioOnly = "视频： / ", videoOnly = " / 音频：";
+        if (value.StartsWith(audioOnly, StringComparison.Ordinal)) value = value[audioOnly.Length..];
+        if (value.EndsWith(videoOnly, StringComparison.Ordinal)) value = value[..^videoOnly.Length];
+        return value is "" or "音频：" or "视频：" ? "未知" : value;
+    }
+
     // Video detail card lines: every value has its field name.
     internal static string[] VideoDetailLines(Media media)
     {
         string dimensions = media.Width > 0 && media.Height > 0 ? $"{media.Width} × {media.Height}" : "";
         string watch = media.Watch == "未看完" && media.Position > 0 ? $"未看完（{Time(media.Position)}）" : media.Watch;
         var first = new[] { ("时长", DurationText(media.Duration)), ("观看", watch), ("画面", dimensions) };
-        var second = new[] { ("格式", media.Codec), ("分类", media.Category.Length > 0 ? media.Category : "未分类"), ("大小", media.Size > 0 ? SizeText(media.Size) : "") };
+        var second = new[] { ("格式", CodecText(media.Codec)), ("分类", media.Category.Length > 0 ? media.Category : "未分类"), ("大小", media.Size > 0 ? SizeText(media.Size) : "") };
         static string Join((string Label, string Value)[] fields) => string.Join("   ", fields.Where(f => f.Value.Length > 0 && f.Value != "—").Select(f => f.Label + "  " + f.Value));
         return [Join(first), Join(second)];
     }
@@ -83,10 +92,7 @@ public sealed partial class MainWindow
     void ShowMediaDetails(Media m)
     {
         bool video = m.Kind == "video";
-        using var dialog = new SettingsDialog(video ? "视频详情" : "音乐详情", m.Title, new Size(620, 540), dpiFactor, BaseFont, "关闭");
-        dialog.CancelButton = dialog.SaveButton;
-        foreach (Control control in dialog.Controls) if (control is Panel footer && footer.Dock == DockStyle.Bottom)
-                foreach (Control button in footer.Controls) if (button != dialog.SaveButton) button.Visible = false;
+        using var dialog = new SettingsDialog(video ? "视频详情" : "音乐详情", m.Title, new Size(620, 540), dpiFactor, BaseFont, acceptText: null);
         string Known(int value, string unit) => value > 0 ? value.ToString("N0", CultureInfo.CurrentCulture) + unit : "未知";
         var rows = new List<(string Label, string Value)>();
         if (video)
@@ -104,7 +110,7 @@ public sealed partial class MainWindow
             rows.Add(("声道", Known(m.Channels, "")));
         }
         rows.Add(("时长", DurationText(m.Duration)));
-        rows.Add(("格式", m.Codec.Length > 0 ? m.Codec : "未知"));
+        rows.Add(("格式", CodecText(m.Codec)));
         if (m.FormatNote.Length > 0) rows.Add(("格式说明", m.FormatNote));
         rows.Add(("大小", SizeText(m.Size)));
         if (m.Cue.Length > 0) rows.Add(("CUE 起点", Time(m.Start)));
@@ -256,7 +262,7 @@ public sealed partial class MainWindow
 
     // Returns the entered name, or null when cancelled. Empty and duplicate
     // names are rejected in the dialog.
-    string? PromptListName(string title, string value, bool videoList, MediaList? editing = null)
+    string? PromptListName(string title, string value, bool videoList, MediaList? editing = null, IWin32Window? owner = null)
     {
         string noun = videoList ? "集合" : "歌单";
         using var dialog = new SettingsDialog(title, "", new Size(560, 250), dpiFactor, BaseFont, "确定");
@@ -276,7 +282,7 @@ public sealed partial class MainWindow
         };
         input.TextChanged += (_, _) => error.Text = "";
         dialog.Shown += (_, _) => { input.Focus(); input.SelectAll(); };
-        return dialog.ShowDialog(this) == DialogResult.OK ? input.Text.Trim() : null;
+        return dialog.ShowDialog(owner ?? this) == DialogResult.OK ? input.Text.Trim() : null;
     }
     string? ValidateListName(string name, bool videoList, MediaList? editing) =>
         ValidateListName(name, videoList, editing, store.State.Lists);

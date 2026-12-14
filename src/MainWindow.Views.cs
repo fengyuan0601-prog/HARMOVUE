@@ -77,9 +77,11 @@ public sealed partial class MainWindow
         }
         else
         {
-            var list = new UiListBox { Height = Math.Min(4, favorites.Count) * 54, Margin = new Padding(0, 0, 0, 16) };
-            foreach (var item in favorites) list.Items.Add(new MediaRow(item, item.Kind == "music" ? item.Artist : item.Category));
-            list.DoubleClick += (_, _) => { if (list.SelectedItem is MediaRow row) Play(row.Media); }; stack.Controls.Add(list);
+            var list = new TrackList { Height = Math.Min(4, favorites.Count) * 54, Margin = new Padding(0, 0, 0, 16), AccessibleName = "常用收藏" };
+            list.Read = index => new(favorites[index], index + 1);
+            list.RowCount = favorites.Count;
+            list.ActivateSelection = () => { if (list.SelectedItem.Media is { } media) Play(media); };
+            stack.Controls.Add(list);
         }
     }
     SurfacePanel ResumeCard(string heading, Media? media, bool videoCard)
@@ -105,24 +107,17 @@ public sealed partial class MainWindow
         if (HeldOffline(media)) { detail.Text = "文件离线"; return; }
         var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
-        detail.Disposed += (_, _) => cancellation.Cancel();
-        detail.HandleCreated += (_, _) => _ = Task.Run(async () =>
+        detail.Disposed += (_, _) => { cancellation.Cancel(); cancellation.Dispose(); };
+        detail.HandleCreated += async (_, _) =>
         {
-            try { await shelfProbeSlots.WaitAsync(token).ConfigureAwait(false); }
-            catch (OperationCanceledException) { return; }
             try
             {
-                if (token.IsCancellationRequested || media.Online || token.IsCancellationRequested || !detail.IsHandleCreated) return;
-                detail.BeginInvoke((Action)(() =>
-                {
-                    if (detail.IsDisposed) return;
-                    detail.Text = "文件离线";
-                    detail.ForeColor = UiTheme.Warning;
-                }));
+                if (await shelfProbes.RunAsync(media.Path, () => media.Online, token, media.Cue) || detail.IsDisposed) return;
+                detail.Text = "文件离线";
+                detail.ForeColor = UiTheme.Warning;
             }
-            catch (InvalidOperationException) { } // The card may be replaced while probing.
-            finally { shelfProbeSlots.Release(); }
-        });
+            catch (OperationCanceledException) { }
+        };
     }
     void BuildNowPlaying()
     {
@@ -175,7 +170,7 @@ public sealed partial class MainWindow
         if (store.State.DesktopLyrics) Item(store.State.DesktopLyricsLocked ? "解锁桌面歌词" : "锁定桌面歌词", ToggleDesktopLyricsLock);
         Item(TopMost ? "取消窗口置顶" : "窗口置顶", () => { TopMost = !TopMost; });
         Item("详情", () => ShowMediaDetails(media));
-        Item("选择音轨…", () => ChooseTrack("audio", "aid"));
+        Item("选择音轨…", () => ChooseTrack("aid"));
         Item("定时停止…", ChooseStopTimer);
         menu.Items.Add(new ToolStripSeparator());
         Item("歌词…", () => ShowLyrics(media));

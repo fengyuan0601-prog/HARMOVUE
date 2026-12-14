@@ -35,6 +35,43 @@ static class PlaybackTransitionTest
         Scanner.Scan(store, scanned, new Progress<string>(), default).GetAwaiter().GetResult();
         Check(store.Media.Count(m => m.Path.StartsWith(scanned, StringComparison.OrdinalIgnoreCase)) == 1
             && store.Media.Any(m => m.Path == Path.Combine(scanned, "real.mp4") && m.Duration > 1), "scan adds a real file with probed duration and skips an unopenable one");
+        player.Play([first, second, first], first);
+        Check(Until(() => player.Engine.Number("time-pos") > .08), "seek transition fixture is playing");
+        if (!player.Paused) player.Toggle();
+        player.SelectQueueIndex(1);
+        player.Seek(.35);
+        player.Seek(1.2);
+        Check(Until(() => player.Paused && player.Session.Index == 1 && Math.Abs(player.Position - 1.2) < .15),
+            "an immediate seek during queue selection lands on the new paused occurrence, last seek wins");
+        player.SelectQueueIndex(1);
+        player.Seek(.55);
+        Check(Until(() => !player.Opening && player.Paused && Math.Abs(player.Position - .55) < .15),
+            "selecting the active queue row cannot leave the player waiting for a redundant load event");
+        player.SelectQueueIndex(0);
+        player.Seek(1.4);
+        player.SelectQueueIndex(2);
+        Check(Until(() => player.Session.Index == 2 && player.Paused && player.Engine.Get("path") == first.Path && player.Position < .4),
+            "a superseded seek cannot follow a duplicate media id to another occurrence");
+        player.Clear();
+        VerifyFrames(first);
+        void VerifyFrames(Media item)
+        {
+            string cache = Path.Combine(data, "frames", "cache");
+            Task Request() => Enrichment.Thumbnail(item, cache, CancellationToken.None);
+            string[] Images() => Directory.GetFiles(cache, "*.jpg");
+            Task.WhenAll(Request(), Request()).GetAwaiter().GetResult();
+            string original = Images().Single();
+            Check(new FileInfo(original).Length > 100, "concurrent requests publish exactly one decoded frame");
+            File.SetLastWriteTimeUtc(item.Path, File.GetLastWriteTimeUtc(item.Path).AddMinutes(-2));
+            Request().GetAwaiter().GetResult();
+            string? updated = Images().FirstOrDefault(image => image != original);
+            Check(updated != null, "a replaced file at the same path does not reuse the old frame");
+            File.WriteAllText(updated!, "broken");
+            Request().GetAwaiter().GetResult();
+            using var frame = Image.FromFile(updated!);
+            Check(frame.Width is > 0 and <= 640 && frame.Height is > 0 and <= 640,
+                "a corrupt frame cache is rebuilt within the size bound");
+        }
         int cleared = 0; player.Changed += () => { if (player.Current == null) cleared++; };
         store.State.Volume = 12; store.State.SubtitleLanguages = "eng"; store.State.AudioLanguages = "eng"; store.State.SubtitleSize = 44; store.State.SubtitlePosition = 85;
         string settingsBackup = Path.Combine(data, "settings-backup.db"); store.Backup(settingsBackup);

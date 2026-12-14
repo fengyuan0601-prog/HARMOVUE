@@ -74,7 +74,7 @@ public static class Subtitles
             if (codepage == "auto") return source;
             throw new IOException("字幕文件超过 20 MiB，请检查是否选错文件。");
         }
-        byte[] bytes = File.ReadAllBytes(source);
+        byte[] bytes = MediaText.ReadBounded(source, "字幕文件", limitMiB: 20);
         string value;
         if (bytes.AsSpan().StartsWith(new byte[] { 0xff, 0xfe }) || bytes.AsSpan().StartsWith(new byte[] { 0xfe, 0xff }) || bytes.AsSpan().StartsWith(new byte[] { 0, 0, 0xfe, 0xff }))
         {

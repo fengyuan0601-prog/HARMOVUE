@@ -10,7 +10,7 @@ internal sealed record MediaRename(string Before, string After);
 // only the media folder (root) that contains it. NeedsFullCheck is reserved
 // for lost events: a watcher error/overflow, a newly started watch, or more
 // than 4096 pending paths.
-internal sealed record DirectoryChanges(HashSet<string> Paths, MediaRename[] Renames, bool NeedsFullCheck);
+internal sealed record DirectoryChanges(HashSet<string> Paths, MediaRename[] Renames, bool NeedsFullCheck, bool HasFolders);
 
 // Native directory handles belong to one worker. Configure/Dispose only publish
 // intent; a sleeping share can never hold a lock needed by the UI thread.
@@ -26,15 +26,28 @@ public sealed class DirectoryMonitor : IDisposable
     readonly System.Collections.Concurrent.ConcurrentQueue<string> errors = new();
     readonly HashSet<string> changedPaths = new(StringComparer.OrdinalIgnoreCase);
     readonly List<MediaRename> renames = [];
-    bool fullCheck;
+    bool fullCheck, hasFolders;
     string[] wanted = [], active = [];
     int revision;
     bool running;
     volatile bool disposed;
-    long changed, retryAt;
+    long changed, firstChange, retryAt;
     public DirectoryMonitor() : this(path => new FileSystemWatcher(path)) { }
     internal DirectoryMonitor(Func<string, FileSystemWatcher> create) => this.create = create;
-    public bool Due => !disposed && Interlocked.Read(ref changed) is long value && value != 0 && DateTime.UtcNow.Ticks - value > TimeSpan.FromSeconds(3).Ticks;
+    public bool Due
+    {
+        get
+        {
+            long last = Interlocked.Read(ref changed), now = Environment.TickCount64;
+            return !disposed && last != 0 && (now - last >= 450 || now - Interlocked.Read(ref firstChange) >= 3000);
+        }
+    }
+    void Signal()
+    {
+        long now = Environment.TickCount64;
+        if (changed == 0) Interlocked.Exchange(ref firstChange, now);
+        Interlocked.Exchange(ref changed, now);
+    }
     public bool RetryDue => Interlocked.Read(ref retryAt) is long value && value != 0 && DateTime.UtcNow.Ticks >= value;
     internal bool IsWatching(string path) => !disposed && Volatile.Read(ref active).Contains(path, StringComparer.OrdinalIgnoreCase);
     public void Acknowledge() => Interlocked.Exchange(ref changed, 0);
@@ -42,8 +55,8 @@ public sealed class DirectoryMonitor : IDisposable
     {
         lock (gate)
         {
-            var result = new DirectoryChanges(new(changedPaths, StringComparer.OrdinalIgnoreCase), renames.ToArray(), fullCheck);
-            changedPaths.Clear(); renames.Clear(); fullCheck = false; Acknowledge();
+            var result = new DirectoryChanges(new(changedPaths, StringComparer.OrdinalIgnoreCase), renames.ToArray(), fullCheck, hasFolders);
+            changedPaths.Clear(); renames.Clear(); fullCheck = hasFolders = false; Acknowledge();
             return result;
         }
     }
@@ -54,7 +67,7 @@ public sealed class DirectoryMonitor : IDisposable
         {
             if (disposed) return;
             wanted = paths; revision++;
-            if (paths.Length == 0) { changedPaths.Clear(); renames.Clear(); fullCheck = false; Acknowledge(); }
+            if (paths.Length == 0) { changedPaths.Clear(); renames.Clear(); fullCheck = hasFolders = false; Acknowledge(); }
             Start();
         }
     }
@@ -98,7 +111,7 @@ public sealed class DirectoryMonitor : IDisposable
             }
             Volatile.Write(ref active, watches.Keys.ToArray());
             if (added && paths.Length > 0)
-                lock (gate) { if (!disposed && revision == version) { fullCheck = true; Interlocked.Exchange(ref changed, DateTime.UtcNow.Ticks); } }
+                lock (gate) { if (!disposed && revision == version) { fullCheck = true; Signal(); } }
             Interlocked.Exchange(ref retryAt, failedAny || !errors.IsEmpty ? DateTime.UtcNow.AddSeconds(15).Ticks : 0);
             lock (gate)
             {
@@ -118,7 +131,7 @@ public sealed class DirectoryMonitor : IDisposable
             FileSystemEventHandler handler = (_, e) => Record(root, e.ChangeType, e.FullPath, (e as RenamedEventArgs)?.OldFullPath, folder);
             watch.Created += handler; watch.Deleted += handler; watch.Changed += handler;
             watch.Renamed += (_, e) => Record(root, e.ChangeType, e.FullPath, e.OldFullPath, folder);
-            watch.Error += (_, _) => { lock (gate) { if (disposed) return; fullCheck = true; errors.Enqueue(root); Interlocked.Exchange(ref changed, DateTime.UtcNow.Ticks); Interlocked.Exchange(ref retryAt, DateTime.UtcNow.AddSeconds(15).Ticks); } };
+            watch.Error += (_, _) => { lock (gate) { if (disposed) return; fullCheck = true; errors.Enqueue(root); Signal(); Interlocked.Exchange(ref retryAt, DateTime.UtcNow.AddSeconds(15).Ticks); } };
             watch.EnableRaisingEvents = true;
             return watch;
         }
@@ -130,7 +143,7 @@ public sealed class DirectoryMonitor : IDisposable
         string extension = Path.GetExtension(path);
         return Scanner.Extensions.Contains(extension)
             || extension.Equals(".cue", StringComparison.OrdinalIgnoreCase)
-            || extension is { Length: > 0 } && (extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase) || extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase) || extension.Equals(".png", StringComparison.OrdinalIgnoreCase));
+            || CoverSource.IsImage(extension);
     }
 
     // One watcher event. Folder events come from the folder-only watcher.
@@ -156,11 +169,12 @@ public sealed class DirectoryMonitor : IDisposable
         lock (gate)
         {
             if (disposed || !wanted.Contains(root, StringComparer.OrdinalIgnoreCase)) return;
+            hasFolders |= folder;
             if (newRelevant) Add(path);
             if (oldRelevant) Add(oldPath!);
             if (!folder && type == WatcherChangeTypes.Renamed && oldPath != null && Scanner.IsMediaPath(oldPath) && Scanner.IsMediaPath(path) && renames.Count < 2048)
                 renames.Add(new(oldPath, path));
-            Interlocked.Exchange(ref changed, DateTime.UtcNow.Ticks);
+            Signal();
         }
     }
     void Add(string path)

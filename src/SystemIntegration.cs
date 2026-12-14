@@ -24,7 +24,8 @@ public sealed class SystemIntegration : IDisposable
     bool coverWorkerActive;
     long coverGeneration;
     IDisposable? displayedCoverLease;
-    sealed record CoverRequest(string Id, string Path, string Folder, string Kind, long Generation, string? ExplicitPath);
+    sealed record CoverRequest(CoverSource Source, long Generation);
+    bool coverDirty;
     public string DefaultOutputName { get; private set; } = "系统默认设备";
     volatile string defaultOutputId = "";
     volatile bool disposed;
@@ -182,7 +183,8 @@ public sealed class SystemIntegration : IDisposable
             controls.PlaybackStatus = status;
             lastStatus = status;
         }
-        bool trackChanged = current != (m?.Id ?? "");
+        bool trackChanged = coverDirty || current != (m?.Id ?? "");
+        coverDirty = false;
         if (trackChanged)
         {
             current = m?.Id ?? "";
@@ -209,8 +211,8 @@ public sealed class SystemIntegration : IDisposable
         {
             long now = Stopwatch.GetTimestamp();
             double elapsed = hasTimeline ? Stopwatch.GetElapsedTime(lastTimelineAt, now).TotalSeconds : 0;
-            double position = double.IsFinite(m.Position) ? Math.Max(0, m.Position) : 0;
-            double duration = Math.Max(position, double.IsFinite(m.Duration) ? Math.Max(0, m.Duration) : 0);
+            double position = SafeValues.Seconds(m.Position);
+            double duration = Math.Max(position, SafeValues.Seconds(m.Duration));
             double speed = player.Session.Speed;
             if (!double.IsFinite(speed) || speed <= 0) speed = 1;
             double expected = lastPosition + (previousStatus == MediaPlaybackStatus.Playing ? elapsed * lastSpeed : 0);
@@ -235,19 +237,15 @@ public sealed class SystemIntegration : IDisposable
             displayRequired = required;
         }
     }
-    public void Cover(Media m, string path)
-    {
-        if (!disposed && current == m.Id) QueueCover(m, path);
-    }
-    void QueueCover(Media media, string? explicitPath = null)
+    internal void RefreshCover() => coverDirty = true;
+    void QueueCover(Media media)
     {
         lock (coverGate)
         {
-            if (disposed) return;
+            if (disposed || media.NetworkHold) return;
             // One active reader and one replaceable latest request: rapid Next
             // commands cannot create an unbounded set of file/TagLib workers.
-            pendingCover = new CoverRequest(media.Id, media.Path, media.Folder, media.Kind, ++coverGeneration,
-                explicitPath ?? (string.IsNullOrEmpty(media.CoverPath) ? null : media.CoverPath));
+            pendingCover = new(CoverSource.From(media, data), ++coverGeneration);
             if (coverWorkerActive) return;
             coverWorkerActive = true;
             _ = Task.Run(ReadCoverRequests);
@@ -270,7 +268,7 @@ public sealed class SystemIntegration : IDisposable
             IDisposable? lease = null;
             try
             {
-                using var measurement = UiPerformance.Measure("smtc_cover_background", request.Kind);
+                using var measurement = UiPerformance.Measure("smtc_cover_background", request.Source.Kind);
                 string? cover = FindCover(request);
                 if (cover == null || !CoverIsCurrent(request)) continue;
                 lease = MediaCache.Acquire(Path.Combine(data, "cache"), cover);
@@ -285,7 +283,7 @@ public sealed class SystemIntegration : IDisposable
                     bool accepted = false;
                     try
                     {
-                        if (!CoverIsCurrent(request) || window.IsDisposed || current != request.Id) return;
+                        if (!CoverIsCurrent(request) || window.IsDisposed || current != request.Source.Id) return;
                         using var publish = UiPerformance.Measure("smtc_cover_publish");
                         controls.DisplayUpdater.Thumbnail = thumbnail;
                         controls.DisplayUpdater.Update();
@@ -305,27 +303,25 @@ public sealed class SystemIntegration : IDisposable
     string? FindCover(CoverRequest request)
     {
         if (!CoverIsCurrent(request)) return null;
-        if (request.ExplicitPath != null) return File.Exists(request.ExplicitPath) ? request.ExplicitPath : null;
-        string cacheDirectory = Path.Combine(data, "cache");
-        var candidates = new List<string>();
-        // Video frames are cached by record ID (see Enrichment.Thumbnail).
-        if (request.Kind == "video" && Enrichment.SafeCacheId(request.Id)) candidates.Add(Path.Combine(cacheDirectory, request.Id + ".jpg"));
-        candidates.AddRange([Path.ChangeExtension(request.Path, ".jpg"), Path.Combine(request.Folder, "cover.jpg"), Path.Combine(request.Folder, "folder.jpg")]);
-        foreach (string path in candidates)
+        var source = request.Source;
+        string cacheDirectory = source.CacheDirectory;
+        foreach (string path in source.Candidates())
         {
             if (!CoverIsCurrent(request)) return null;
             if (File.Exists(path)) return path;
         }
-        if (request.Kind != "music" || !CoverIsCurrent(request)) return null;
+        if (!CoverIsCurrent(request)) return null;
+        if (source.Kind == "video")
+            return Enrichment.CachedFrame(cacheDirectory, source.Id, source.Path, source.Size, source.Modified);
         // Embedded art is cached per file version, so edited tags are picked
         // up, and as a small thumbnail rather than the raw tag image.
-        var info = new FileInfo(request.Path);
+        var info = new FileInfo(source.Path);
         if (!info.Exists) return null;
-        string version = Path.GetFullPath(request.Path).ToUpperInvariant() + "|" + info.Length + "|" + info.LastWriteTimeUtc.Ticks;
+        string version = Path.GetFullPath(source.Path).ToUpperInvariant() + "|" + info.Length + "|" + info.LastWriteTimeUtc.Ticks;
         string key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(version)))[..32];
         string cache = Path.Combine(cacheDirectory, "smtc-" + key + ".jpg");
         if (File.Exists(cache)) return cache;
-        using var tags = TagLib.File.Create(request.Path);
+        using var tags = TagLib.File.Create(source.Path);
         if (tags.Tag.Pictures is not { Length: > 0 } pictures || !CoverIsCurrent(request)) return null;
         byte[] bytes = pictures[0].Data.Data;
         if (bytes.Length == 0 || bytes.Length > 16 * 1024 * 1024 || !CoverIsCurrent(request)) return null;

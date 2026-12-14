@@ -129,20 +129,30 @@ sealed class MusicAtmosphere : GlassCanvas
     // The cover-coloured wash is part of the page material, so labels and
     // buttons repainting their parent receive it too (no untinted patches).
     protected override bool HasTint => !clean && !tone.IsEmpty && !UiTheme.HighContrast && ClientSize.Width > 1;
+    Bitmap? tint;
+    (Color Color, float Center) tintKey;
     protected override void PaintTint(Graphics graphics)
     {
-        // An elliptical falloff centred on the cover column: the wash fades
-        // out before every edge, so the page shows no tinted rectangle.
-        var area = new RectangleF(0, 0, ClientSize.Width, ClientSize.Height);
-        using var shape = new GraphicsPath();
-        shape.AddEllipse(area);
-        using var wash = new PathGradientBrush(shape)
+        // Sample the smooth wash once. Rasterizing a full-size path gradient
+        // for each line of a scrolling song can take longer than the frame.
+        float center = rainArea.IsEmpty ? .3f : (rainArea.Left + rainArea.Width / 2f) / ClientSize.Width;
+        var color = Color.FromArgb(UiTheme.IsLight ? 46 : 56, tone);
+        if (tint == null || tintKey != (color, center))
         {
-            CenterPoint = new PointF(rainArea.IsEmpty ? ClientSize.Width * .3f : rainArea.Left + rainArea.Width / 2f, ClientSize.Height * .45f),
-            CenterColor = Color.FromArgb(UiTheme.IsLight ? 46 : 56, tone),
-            SurroundColors = [Color.FromArgb(0, tone)]
-        };
-        graphics.FillRectangle(wash, new Rectangle(Point.Empty, ClientSize));
+            tint ??= new Bitmap(256, 160, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using var paint = Graphics.FromImage(tint);
+            paint.Clear(Color.Transparent);
+            using var shape = new GraphicsPath();
+            shape.AddEllipse(0, 0, tint.Width, tint.Height);
+            using var wash = new PathGradientBrush(shape)
+            {
+                CenterPoint = new PointF(center * tint.Width, .45f * tint.Height),
+                CenterColor = color, SurroundColors = [Color.FromArgb(0, tone)]
+            };
+            paint.FillRectangle(wash, 0, 0, tint.Width, tint.Height);
+            tintKey = (color, center);
+        }
+        graphics.DrawImage(tint, ClientRectangle);
     }
     protected override void OnPaintBackground(PaintEventArgs e)
     {
@@ -182,5 +192,5 @@ sealed class MusicAtmosphere : GlassCanvas
             StopEffects();
         }
     }
-    protected override void Dispose(bool disposing) { if (disposing) { StopEffects(); frames.Dispose(); } base.Dispose(disposing); }
+    protected override void Dispose(bool disposing) { if (disposing) { StopEffects(); frames.Dispose(); tint?.Dispose(); } base.Dispose(disposing); }
 }

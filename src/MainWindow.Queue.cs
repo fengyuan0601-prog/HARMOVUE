@@ -70,12 +70,12 @@ public sealed partial class MainWindow
             if (table.CurrentCell == null) return;
             int row = table.CurrentCell.RowIndex;
             if (e.KeyCode == Keys.Enter) SelectQueue(row);
-            else if (e.KeyCode == Keys.Delete && e.Modifiers == Keys.None) RemoveQueueRow(row);
-            else if (e.KeyCode is Keys.Up or Keys.Down && e.Modifiers == Keys.Alt) MoveQueueRow(row, e.KeyCode == Keys.Up ? -1 : 1);
+            else if (!player.Opening && e.KeyCode == Keys.Delete && e.Modifiers == Keys.None) RemoveQueueRow(row);
+            else if (!player.Opening && e.KeyCode is Keys.Up or Keys.Down && e.Modifiers == Keys.Alt) MoveQueueRow(row, e.KeyCode == Keys.Up ? -1 : 1);
             else return;
             e.Handled = e.SuppressKeyPress = true;
         };
-        table.SelectionChanged += (_, _) => UpdateQueueActions();
+        table.CurrentCellChanged += (_, _) => UpdateQueueActions();
         table.CellMouseDown += (_, e) =>
         {
             if (e.RowIndex < 0 || e.Button != MouseButtons.Right) return;
@@ -83,9 +83,10 @@ public sealed partial class MainWindow
             int row = e.RowIndex;
             var menu = new ContextMenuStrip { BackColor = UiTheme.Surface, ForeColor = UiTheme.Ink };
             menu.Items.Add("播放", null, (_, _) => SelectQueue(row));
-            menu.Items.Add("上移", null, (_, _) => MoveQueueRow(row, -1)).Enabled = row > 0;
-            menu.Items.Add("下移", null, (_, _) => MoveQueueRow(row, 1)).Enabled = row + 1 < player.Session.Queue.Count;
-            menu.Items.Add("从队列移除", null, (_, _) => RemoveQueueRow(row)).Enabled = !IsPlayingRow(row);
+            bool ready = !player.Opening;
+            menu.Items.Add("上移", null, (_, _) => MoveQueueRow(row, -1)).Enabled = ready && row > 0;
+            menu.Items.Add("下移", null, (_, _) => MoveQueueRow(row, 1)).Enabled = ready && row + 1 < player.Session.Queue.Count;
+            menu.Items.Add("从队列移除", null, (_, _) => RemoveQueueRow(row)).Enabled = ready && !IsPlayingRow(row);
             UiMenus.DisposeAfterClose(menu, this); menu.Show(Cursor.Position);
         };
         queueCountLabel = Caption("", 13, bold: true);
@@ -117,7 +118,7 @@ public sealed partial class MainWindow
     void UpdateQueueActions()
     {
         if (queueGrid == null || queueRemove == null) return;
-        int count = player.Session.Queue.Count, row = queueGrid.CurrentCell?.RowIndex ?? -1;
+        int count = player.Opening ? 0 : player.Session.Queue.Count, row = queueGrid.CurrentCell?.RowIndex ?? -1;
         queueRemove.Enabled = row >= 0 && row < count && !IsPlayingRow(row);
         queueUp!.Enabled = row > 0 && row < count;
         queueDown!.Enabled = row >= 0 && row + 1 < count;
@@ -171,11 +172,11 @@ public sealed partial class MainWindow
         }
         table.Visible = count > 0;
         queueEmptyLabel!.Visible = count == 0;
-        UpdateQueueActions();
         if (count > 0 && (forceSelection || displayedSession != rowSource || displayedQueueIndex != rowSource.Index))
             table.CurrentCell = table.Rows[Math.Clamp(rowSource.Index, 0, count - 1)].Cells[1];
         displayedSession = rowSource;
         displayedQueueIndex = rowSource.Index;
+        UpdateQueueActions();
         table.Invalidate();
     }
 }

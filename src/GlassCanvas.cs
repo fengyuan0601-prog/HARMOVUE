@@ -3,8 +3,38 @@
 
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 
 namespace LocalMedia;
+
+// Child HWNDs over Acrylic need their own opaque redirection surface.
+// Disable layering on the first failure, before retrying handle creation.
+sealed class NativeChildLayer
+{
+    bool enabled = OperatingSystem.IsWindowsVersionAtLeast(6, 2);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool SetLayeredWindowAttributes(nint window, uint colorKey, byte alpha, uint flags);
+
+    public CreateParams Configure(CreateParams parameters)
+    {
+        if (enabled) parameters.ExStyle |= 0x00080000; // WS_EX_LAYERED
+        return parameters;
+    }
+
+    public void Create(Action create)
+    {
+        try { create(); }
+        catch (Win32Exception) when (enabled) { enabled = false; create(); }
+    }
+
+    public void Activate(nint window, Action recreate)
+    {
+        if (!enabled || SetLayeredWindowAttributes(window, 0, 255, 2)) return;
+        enabled = false;
+        recreate();
+    }
+}
 
 enum GlassMaterial { Window, Rail, Card }
 
@@ -248,33 +278,6 @@ sealed class GlassFlowPanel : FlowLayoutPanel
     }
 }
 
-sealed class AlbumTilePanel : GlassCanvas
-{
-    public AlbumTilePanel()
-    {
-        SetStyle(ControlStyles.Selectable, true);
-        TabStop = true;
-        AccessibleRole = AccessibleRole.PushButton;
-    }
-
-    protected override void OnMouseDown(MouseEventArgs e)
-    {
-        if (e.Button == MouseButtons.Left) Focus();
-        base.OnMouseDown(e);
-    }
-
-    protected override bool IsInputKey(Keys keyData) => (keyData & Keys.KeyCode) is Keys.Enter or Keys.Space || base.IsInputKey(keyData);
-
-    protected override void OnKeyDown(KeyEventArgs e)
-    {
-        base.OnKeyDown(e);
-        if (e.KeyCode == Keys.Space && !e.Handled)
-        {
-            e.Handled = true; e.SuppressKeyPress = true; OnClick(EventArgs.Empty);
-        }
-    }
-}
-
 sealed class GlassLabel : Label
 {
     public GlassLabel()
@@ -311,27 +314,17 @@ sealed class GlassLabel : Label
 // redirection surface so text selection and the caret stay native over Acrylic.
 sealed class GlassTextBox : TextBox
 {
-    bool layered = OperatingSystem.IsWindowsVersionAtLeast(6, 2);
-    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    static extern bool SetLayeredWindowAttributes(nint window, uint colorKey, byte alpha, uint flags);
-    protected override CreateParams CreateParams
-    {
-        get { var parameters = base.CreateParams; if (layered) parameters.ExStyle |= 0x00080000; return parameters; }
-    }
-    protected override void CreateHandle()
-    {
-        try { base.CreateHandle(); }
-        catch (Win32Exception) when (layered) { layered = false; base.CreateHandle(); }
-    }
+    readonly NativeChildLayer layer = new();
+    protected override CreateParams CreateParams => layer.Configure(base.CreateParams);
+    protected override void CreateHandle() => layer.Create(base.CreateHandle);
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        if (layered && !SetLayeredWindowAttributes(Handle, 0, 255, 2)) { layered = false; RecreateHandle(); }
+        layer.Activate(Handle, RecreateHandle);
     }
 }
 
-sealed class GlassDataGridView : DataGridView
+class GlassDataGridView : DataGridView
 {
     protected override void WndProc(ref Message m)
     {
@@ -449,23 +442,13 @@ sealed class GlassDataGridView : DataGridView
     protected override void OnResize(EventArgs e) { base.OnResize(e); InvalidateAccessibleViewport(); }
     protected override void OnHandleDestroyed(EventArgs e) { accessibleViewportRows = null; accessibleViewportNotificationPending = false; base.OnHandleDestroyed(e); }
 
-    bool layered = OperatingSystem.IsWindowsVersionAtLeast(6, 2);
-    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    static extern bool SetLayeredWindowAttributes(nint window, uint colorKey, byte alpha, uint flags);
-    protected override CreateParams CreateParams
-    {
-        get { var parameters = base.CreateParams; if (layered) parameters.ExStyle |= 0x00080000; return parameters; }
-    }
-    protected override void CreateHandle()
-    {
-        try { base.CreateHandle(); }
-        catch (Win32Exception) when (layered) { layered = false; base.CreateHandle(); }
-    }
+    readonly NativeChildLayer layer = new();
+    protected override CreateParams CreateParams => layer.Configure(base.CreateParams);
+    protected override void CreateHandle() => layer.Create(base.CreateHandle);
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        if (layered && !SetLayeredWindowAttributes(Handle, 0, 255, 2)) { layered = false; RecreateHandle(); }
+        layer.Activate(Handle, RecreateHandle);
     }
 }
 
@@ -528,22 +511,12 @@ sealed class GlassGridRow : DataGridViewRow
 // an opaque child surface so Acrylic cannot interpret its background as glass.
 sealed class GlassTreeView : TreeView
 {
-    bool layered = OperatingSystem.IsWindowsVersionAtLeast(6, 2);
-    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
-    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
-    static extern bool SetLayeredWindowAttributes(nint window, uint colorKey, byte alpha, uint flags);
-    protected override CreateParams CreateParams
-    {
-        get { var parameters = base.CreateParams; if (layered) parameters.ExStyle |= 0x00080000; return parameters; }
-    }
-    protected override void CreateHandle()
-    {
-        try { base.CreateHandle(); }
-        catch (Win32Exception) when (layered) { layered = false; base.CreateHandle(); }
-    }
+    readonly NativeChildLayer layer = new();
+    protected override CreateParams CreateParams => layer.Configure(base.CreateParams);
+    protected override void CreateHandle() => layer.Create(base.CreateHandle);
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        if (layered && !SetLayeredWindowAttributes(Handle, 0, 255, 2)) { layered = false; RecreateHandle(); }
+        layer.Activate(Handle, RecreateHandle);
     }
 }

@@ -11,7 +11,7 @@ internal sealed record LyricsMatch(string Title, string Artist, string Album, do
 {
     public override string ToString()
     {
-        string duration = Duration > 0 ? " · " + TimeSpan.FromSeconds(Duration).ToString(Duration >= 3600 ? @"h\:mm\:ss" : @"m\:ss") : "";
+        string duration = SafeValues.Seconds(Duration) > 0 ? " · " + SafeValues.Clock(Duration, compact: true) : "";
         string album = Album.Length > 0 ? " · " + Album : "";
         return $"{Title} · {Artist}{album}{duration} · {(Lyrics.Timed ? "同步" : "纯文本")}";
     }

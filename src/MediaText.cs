@@ -19,6 +19,24 @@ internal static class MediaText
         playlistExtra = new[] { 949, 1252 }.Select(code => Encoding.GetEncoding(code, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback)).ToArray();
     }
 
+    internal static byte[] ReadBounded(string path, string label, CancellationToken cancel = default, int limitMiB = 2)
+    {
+        cancel.ThrowIfCancellationRequested();
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        long length = stream.Length;
+        if (length > limitMiB * 1024L * 1024) throw new InvalidDataException($"{label}超过 {limitMiB} MiB，无法读取。");
+        byte[] bytes = new byte[(int)length];
+        for (int i = 0; i < bytes.Length;)
+        {
+            cancel.ThrowIfCancellationRequested();
+            int read = stream.Read(bytes, i, Math.Min(32768, bytes.Length - i));
+            if (read == 0) throw new EndOfStreamException();
+            i += read;
+        }
+        if (stream.ReadByte() != -1) throw new IOException($"读取期间{label}发生变化，请重试。");
+        return bytes;
+    }
+
     internal static string Decode(byte[] bytes, string? cuePath = null)
     {
         using (var stream = new MemoryStream(bytes, writable: false))
@@ -83,9 +101,9 @@ internal static class MediaText
         {
             if (SafeValues.IsNetworkPath(entry) || entry.Contains("://", StringComparison.Ordinal)) return false;
             string path = Path.GetFullPath(entry, folder);
-            return !SafeValues.IsNetworkPath(path) && File.Exists(path);
+            return !SafeValues.IsNetworkPath(path) && PlaylistFiles.AllowedEntry(path, folder) && File.Exists(path);
         }
-        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException or IOException) { return false; }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException) { return false; }
     }
 
     static int KanaRun(string value)

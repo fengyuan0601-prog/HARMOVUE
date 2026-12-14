@@ -65,7 +65,7 @@ sealed class SettingsToggle : Control
         bool enabled = Enabled;
         // Off state uses the Track role (>= 3:1 on glass) so the switch reads
         // as a control, not as a floating dot; disabled is flat and neutral.
-        Color track = !enabled ? UiTheme.DisabledFill : Checked ? UiTheme.Accent : UiTheme.Track;
+        Color track = !enabled ? UiTheme.DisabledFill : Checked ? UiTheme.Signal : UiTheme.Track;
         Color thumb = !enabled ? UiTheme.Disabled : Checked ? UiTheme.PrimaryInk : UiTheme.IsLight && !UiTheme.HighContrast ? Color.White : UiTheme.Surface;
         e.Graphics.FillPath(UiTheme.SharedBrush(track), path);
         e.Graphics.FillEllipse(UiTheme.SharedBrush(thumb), bounds.X + (Checked ? 23 : 3) * scale, bounds.Y + 3 * scale, 18 * scale, 18 * scale);
@@ -81,30 +81,52 @@ sealed class SettingsToggle : Control
     }
 }
 
+// Keep the native action focusable. Both lines of copy belong to that
+// control, so one accessible group can paint them without separate HWNDs.
 sealed class SettingsRow : GlassCanvas
 {
-    readonly Label heading, detail;
-    readonly Control? action;
+    readonly Control action;
     readonly int actionWidth;
-    public SettingsRow(Label heading, Label detail, Control? action, int actionWidth)
+    readonly Font headingFont, detailFont;
+    Rectangle heading, detail;
+    public SettingsRow(string title, string description, Control action, int width, Font headingFont, Font detailFont)
     {
-        this.heading = heading; this.detail = detail; this.action = action; this.actionWidth = actionWidth;
-        heading.AutoEllipsis = detail.AutoEllipsis = false;
-        Controls.AddRange([heading, detail]); if (action != null) Controls.Add(action);
+        this.action = action; actionWidth = width;
+        this.headingFont = headingFont; this.detailFont = detailFont;
+        AccessibleRole = AccessibleRole.Grouping;
+        AccessibleName = title;
+        Controls.Add(action);
+        SetDetail(description);
     }
-    public int Arrange(int width, float scale)
+
+    public void SetDetail(string description)
     {
-        int P(float value) => (int)(value * scale);
-        int rightWidth = action == null ? 0 : P(actionWidth);
-        int textWidth = Math.Max(P(100), width - rightWidth - (action == null ? 0 : P(28)));
-        using var graphics = CreateGraphics();
-        int headingHeight = Math.Max(P(24), (int)Math.Ceiling(graphics.MeasureString(heading.Text, heading.Font, textWidth).Height));
-        int detailHeight = detail.Text.Length == 0 ? 0 : (int)Math.Ceiling(graphics.MeasureString(detail.Text, detail.Font, textWidth).Height);
-        int height = Math.Max(P(detailHeight > 0 ? 74 : 56), headingHeight + detailHeight + P(detailHeight > 0 ? 30 : 24));
-        heading.SetBounds(0, P(12), textWidth, headingHeight);
-        detail.SetBounds(0, P(15) + headingHeight, textWidth, detailHeight);
-        if (action != null) action.SetBounds(width - rightWidth, (height - P(36)) / 2, rightWidth, P(36));
+        AccessibleDescription = action.AccessibleDescription = description;
+        Invalidate();
+    }
+
+    public int Arrange(Graphics graphics, int width, float scale)
+    {
+        int P(float value) => (int)Math.Round(value * scale);
+        int right = P(actionWidth);
+        bool stack = width < right + P(210);
+        int textWidth = Math.Max(P(100), stack ? width : width - right - P(28));
+        int HeightOf(string? text, Font font) => (int)Math.Ceiling(graphics.MeasureString(text, font, textWidth).Height);
+        heading = new Rectangle(0, P(14), textWidth, Math.Max(P(23), HeightOf(AccessibleName, headingFont)));
+        detail = new Rectangle(0, heading.Bottom + P(2), textWidth, Math.Max(P(20), HeightOf(AccessibleDescription, detailFont)));
+        int height = detail.Bottom + P(stack ? 60 : 15);
+        action.SetBounds(width - right, stack ? detail.Bottom + P(10) : (height - P(36)) / 2, right, P(36));
         return height;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        var g = e.Graphics;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        g.DrawString(AccessibleName, headingFont, UiTheme.SharedBrush(UiTheme.Ink), heading);
+        g.DrawString(AccessibleDescription, detailFont, UiTheme.SharedBrush(UiTheme.Muted), detail);
+        if (!UiTheme.HighContrast) g.FillRectangle(UiTheme.SharedBrush(Color.FromArgb(21, UiTheme.Ink)), 0, Height - 1, Width, 1);
     }
 }
 
@@ -132,11 +154,14 @@ sealed class SettingsDialog : Form
 {
     readonly Font headingFont;
     readonly Panel footer;
+    internal readonly Panel Header;
+    internal readonly Label Heading, Hint;
+    internal Panel Actions => footer;
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public Panel Body { get; }
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public UiButton SaveButton { get; }
-    public SettingsDialog(string title, string description, Size size, float scale, Font font, string acceptText = "保存")
+    public SettingsDialog(string title, string description, Size size, float scale, Font font, string? acceptText = "保存")
     {
         int P(float value) => (int)(value * scale);
         Text = title; Icon = Brand.AppIcon(); ShowIcon = false; Font = font; AutoScaleMode = AutoScaleMode.None;
@@ -144,26 +169,33 @@ sealed class SettingsDialog : Form
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent; ShowInTaskbar = false; Padding = new Padding(P(28));
         headingFont = new Font(font.FontFamily, UiTheme.TypeScale.Section);
-        var header = new Panel { Dock = DockStyle.Top, Height = P(description.Length == 0 ? 54 : 88), BackColor = BackColor };
-        var heading = new Label { Text = title, Font = headingFont, ForeColor = UiTheme.Ink, Dock = DockStyle.Top, Height = P(36) };
-        var hint = new Label { Text = description, Font = font, ForeColor = UiTheme.Muted, Dock = DockStyle.Fill };
-        header.Controls.Add(hint); header.Controls.Add(heading);
+        Header = new Panel { Dock = DockStyle.Top, Height = P(description.Length == 0 ? 54 : 88), BackColor = BackColor };
+        Heading = new Label { Text = title, AutoEllipsis = true, UseMnemonic = false, Font = headingFont, ForeColor = UiTheme.Ink, Dock = DockStyle.Top, Height = P(36) };
+        Hint = new Label { Text = description, AutoEllipsis = true, UseMnemonic = false, Font = font, ForeColor = UiTheme.Muted, Dock = DockStyle.Fill };
+        Header.Controls.Add(Hint); Header.Controls.Add(Heading);
         Body = new Panel { Dock = DockStyle.Fill, BackColor = BackColor };
         footer = new Panel { Dock = DockStyle.Bottom, Height = P(60), BackColor = BackColor };
-        SaveButton = new UiButton { Text = acceptText, Style = UiButtonStyle.Primary, DialogResult = DialogResult.OK, AccessibleName = acceptText };
-        var cancel = new UiButton { Text = "取消", Style = UiButtonStyle.Quiet, DialogResult = DialogResult.Cancel, AccessibleName = "取消" };
-        footer.Controls.AddRange([SaveButton, cancel]);
+        bool readOnly = acceptText == null;
+        SaveButton = new UiButton { Text = acceptText ?? "关闭", Style = UiButtonStyle.Primary,
+            DialogResult = readOnly ? DialogResult.Cancel : DialogResult.OK, AccessibleName = acceptText ?? "关闭" };
+        footer.Controls.Add(SaveButton);
+        UiButton? cancel = null;
+        if (!readOnly)
+        {
+            cancel = new UiButton { Text = "取消", Style = UiButtonStyle.Quiet, DialogResult = DialogResult.Cancel, AccessibleName = "取消" };
+            footer.Controls.Add(cancel);
+        }
         // The accept button grows with its label (添加并扫描, 检查并清理) instead of truncating.
         void Arrange()
         {
             int accept = Math.Max(P(96), TextRenderer.MeasureText(SaveButton.Text, SaveButton.Font).Width + P(40));
             SaveButton.SetBounds(footer.Width - accept, P(24), accept, P(36));
-            cancel.SetBounds(footer.Width - accept - P(108), P(24), P(96), P(36));
+            cancel?.SetBounds(footer.Width - accept - P(108), P(24), P(96), P(36));
         }
         HandleCreated += (_, _) => Arrange();
         footer.Resize += (_, _) => Arrange();
-        Controls.Add(Body); Controls.Add(footer); Controls.Add(header);
-        AcceptButton = SaveButton; CancelButton = cancel; Arrange();
+        Controls.Add(Body); Controls.Add(footer); Controls.Add(Header);
+        AcceptButton = SaveButton; CancelButton = cancel ?? SaveButton; Arrange();
     }
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); UiTheme.WindowChrome(this, false); }
     protected override void Dispose(bool disposing) { base.Dispose(disposing); if (disposing) headingFont.Dispose(); }

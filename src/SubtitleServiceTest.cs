@@ -45,6 +45,17 @@ static class SubtitleServiceTest
         {
             var media = store.Media[0]; player.Play([media], media);
             Expect(player, "Manual external", "manual external path and selected track survive reopen");
+            if (media.SubtitleHint == null) throw new Exception("未保存外挂字幕的轨道标识。");
+            evidence.Add("PASS external subtitle has a persisted track identity");
+            string late = Path.Combine(fixture, "late.srt");
+            File.WriteAllText(late, Srt("Late response"));
+            player.QueueSubtitle(late);
+            player.SelectTrack("sid", "no");
+            var until = System.Diagnostics.Stopwatch.StartNew();
+            while (until.ElapsedMilliseconds < 600) { player.Tick(); Thread.Sleep(20); }
+            if (player.Engine.Get("sid") != "no" || media.Subtitle != "no" || media.SubtitleHint != null)
+                throw new Exception("已关闭字幕后，较早的外挂加载请求重新开启了字幕。");
+            evidence.Add("PASS explicit subtitle off wins over an older manual load still in flight");
             string second = Path.Combine(fixture, "traditional.mp4"); File.Copy(video, second, true);
             File.WriteAllText(Path.ChangeExtension(second, ".srt"), Srt("繁體中文字幕獨立編碼"), Encoding.GetEncoding(950));
             var other = Scanner.Read(second); other.SubCodepage = "big5"; store.Upsert([other]); other = store.Media.Single(m => m.Path == second);

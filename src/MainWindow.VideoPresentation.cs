@@ -168,8 +168,8 @@ public sealed partial class MainWindow
         videoOverlayBottom = new VideoControlSurface { AccessibleName = "视频播放控制" };
         var bodyFont = OwnedFont(UiTheme.TypeScale.Body);
         var back = (UiButton)Button("返回", () => Navigate("视频库"), 112, 40); back.Glyph = "\uE72B"; back.Style = UiButtonStyle.Quiet; back.Font = bodyFont;
-        var subtitles = (UiButton)Button("字幕", () => ChooseTrack("sub", "sid"), 76, 40); subtitles.Glyph = "\uE7F0"; subtitles.Style = UiButtonStyle.Quiet; subtitles.Font = bodyFont;
-        var audio = (UiButton)Button("音轨", () => ChooseTrack("audio", "aid"), 76, 40); audio.Glyph = "\uE8D6"; audio.Style = UiButtonStyle.Quiet; audio.Font = bodyFont;
+        var subtitles = (UiButton)Button("字幕", () => ChooseTrack("sid"), 76, 40); subtitles.Glyph = "\uE7F0"; subtitles.Style = UiButtonStyle.Quiet; subtitles.Font = bodyFont;
+        var audio = (UiButton)Button("音轨", () => ChooseTrack("aid"), 76, 40); audio.Glyph = "\uE8D6"; audio.Style = UiButtonStyle.Quiet; audio.Font = bodyFont;
         var more = (UiButton)Button("更多", () => { }, 76, 40); more.Glyph = UiTheme.More; more.Style = UiButtonStyle.Quiet; more.Font = bodyFont;
         subtitles.AccessibleName = "字幕轨道"; audio.AccessibleName = "音轨"; more.AccessibleName = "更多视频选项";
         more.Click += (_, _) => ShowVideoOptions(more);
@@ -338,8 +338,13 @@ public sealed partial class MainWindow
         var menu = videoOptions;
         void Add(string title, Action action, bool enabled = true) { var item = menu.Items.Add(title, null, (_, _) => Try(action)); item.Enabled = enabled; }
         Add("播放速度…", () => { var value = Choose("播放速度", new[] { ".5", ".75", "1", "1.25", "1.5", "2" }.Select(v => new Choice(v, v + " 倍速")), player.Session.Speed.ToString(System.Globalization.CultureInfo.InvariantCulture)); if (double.TryParse(value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double speed)) { player.Session.Speed = speed; player.Engine.Set("speed", speed); } });
-        Add("加载外挂字幕…", () => { using var file = new OpenFileDialog { Filter = "字幕|*.srt;*.ass;*.ssa;*.vtt;*.sub;*.idx;*.sup;*.mks|所有文件|*.*" }; if (file.ShowDialog(this) == DialogResult.OK) player.QueueSubtitle(file.FileName); });
-        Add("关闭字幕", () => { player.SelectTrack("sid", "no"); media.Subtitle = "no"; });
+        var entry = player.TrackEntry;
+        Add("加载外挂字幕…", () =>
+        {
+            using var file = new OpenFileDialog { Filter = "字幕|*.srt;*.ass;*.ssa;*.vtt;*.sub;*.idx;*.sup;*.mks|所有文件|*.*" };
+            if (file.ShowDialog(this) == DialogResult.OK && entry == player.TrackEntry) player.QueueSubtitle(file.FileName);
+        }, entry != null);
+        Add("关闭字幕", () => { if (entry == player.TrackEntry) player.SelectTrack("sid", "no"); }, entry != null);
         Add("字幕编码…", ChooseSubtitleEncoding);
         Add("字幕外观…", SubtitleAppearance, !BitmapSubtitleSelected());
         var sync = new ToolStripMenuItem("同步调整");
@@ -353,7 +358,7 @@ public sealed partial class MainWindow
         bool hasA = LoopPoint("ab-loop-a", out double loopA), hasB = LoopPoint("ab-loop-b", out double loopB);
         string loopTitle = hasA ? hasB ? $"A-B 循环 · 关闭（{Time(loopA)}–{Time(loopB)}）" : $"A-B 循环 · 设置终点（A {Time(loopA)}）" : "A-B 循环 · 设置起点";
         Add("章节…", Chapters); Add(loopTitle, player.CycleAbLoop);
-        Add("添加当前时间书签", () => { media.Bookmarks.Add(media.Position); store.SaveMetadata(media); });
+        Add("添加当前时间书签", () => store.EditMedia(media, m => m.Bookmarks.Add(m.Position)));
         Add("跳转书签…", () => { var value = Choose("时间书签", media.Bookmarks.Select((time, index) => new Choice(index.ToString(), Time(time))), ""); if (int.TryParse(value, out int index) && index >= 0 && index < media.Bookmarks.Count) SeekPlayback(media.Bookmarks[index]); });
         Add("画面比例…", ChooseAspectRatio);
         Add("定时停止…", ChooseStopTimer); Add("保存截图…", Screenshot); Add("媒体详情…", () => { using var detailsMenu = Menu(media); detailsMenu.Items.Cast<ToolStripItem>().First(x => x.Text == "音视频详情").PerformClick(); });

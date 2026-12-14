@@ -169,21 +169,7 @@ internal sealed class StartupWindow : Form
             using var inner = new Pen(light ? Color.FromArgb(120, Color.White) : Color.FromArgb(29, Silver));
             graphics.DrawPath(inner, innerRim);
 
-            using var logo = Brand.Logo();
-            // The approved artwork contains the separate app mark to the left of the wordmark.
-            var wordmark = new RectangleF(logo.Width * .261f, logo.Height * .298f, logo.Width * .724f, logo.Height * .407f);
-            if (!light) graphics.DrawImage(logo, new RectangleF(114, 91, 188, 23), wordmark, GraphicsUnit.Pixel);
-            else
-            {
-                // The wordmark artwork is white; recolour it to graphite ink.
-                using var recolour = new ImageAttributes();
-                recolour.SetColorMatrix(new ColorMatrix(new[]
-                {
-                    new float[] { 0, 0, 0, 0, 0 }, new float[] { 0, 0, 0, 0, 0 }, new float[] { 0, 0, 0, 0, 0 },
-                    new float[] { 0, 0, 0, 1, 0 }, new float[] { Graphite.R / 255f, Graphite.G / 255f, Graphite.B / 255f, 0, 1 }
-                }));
-                graphics.DrawImage(logo, Rectangle.Round(new RectangleF(114, 91, 188, 23)), wordmark.X, wordmark.Y, wordmark.Width, wordmark.Height, GraphicsUnit.Pixel, recolour);
-            }
+            Brand.DrawLogo(graphics, new Rectangle(88, 78, 240, 48), Ink);
         }
 
         using var track = new SolidBrush(highContrast ? SystemColors.WindowText : Color.FromArgb(light ? 46 : 58, Ink));
@@ -329,21 +315,29 @@ internal sealed class StartupWindow : Form
 internal sealed class StartupFailureWindow : Form
 {
     // Users see a plain Chinese cause; the raw exception stays in error.log.
-    static string FriendlyCause(Exception error) => error switch
+    internal static (string Reason, string Steps) Explain(string data, Exception error)
     {
-        Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 26 or 11 } => "媒体库文件已损坏，或不是 HARMOVUE 的媒体库。",
-        Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 5 or 6 } => "媒体库正被其他程序占用。关闭其他 HARMOVUE 窗口后再试。",
-        Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 13 } => "磁盘空间不足，媒体库无法打开。",
-        Microsoft.Data.Sqlite.SqliteException => "媒体库无法读取。",
-        UnauthorizedAccessException => "没有权限访问数据文件夹。",
-        IOException => "数据文件夹无法读写，可能所在磁盘已断开或空间不足。",
-        InvalidDataException when error.Message.Contains("更新版本", StringComparison.Ordinal) => error.Message,
-        _ => "媒体库无法读取。"
-    };
+        string Folder(string message) => message + "\n\n数据文件夹\n" + data;
+        string Storage() => Folder("请确认磁盘已连接、空间充足，并检查数据文件夹的读写权限。然后重新打开映和。");
+        return error switch
+        {
+            InvalidDataException { InnerException: IOException or UnauthorizedAccessException } =>
+                ("部分记录无法读取，也无法保存隔离副本。", Folder("原记录仍在库中。请检查磁盘空间和数据文件夹的写入权限。\n\n如果文件 quarantine 与隔离目录重名，先备份该文件，再改名并重试。")),
+            InvalidDataException when error.Message.Contains("更新版本", StringComparison.Ordinal) =>
+                ("此媒体库来自较新的映和版本。", Folder("请保留当前数据文件夹，使用创建此媒体库的版本或更新版本打开。\n\n如需继续使用旧版，请在单独的文件夹中使用升级前的备份。")),
+            Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 5 or 6 } =>
+                ("媒体库正被其他程序占用。", Folder("请先退出正在使用这个媒体库的应用，再重新打开映和。无需移动数据文件。")),
+            Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 13 } => ("磁盘空间不足。", Storage()),
+            UnauthorizedAccessException => ("没有权限访问数据文件夹。", Storage()),
+            Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 8 or 10 or 14 } or IOException => ("数据文件夹无法读写。", Storage()),
+            Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 26 or 11 } => ("媒体库文件已损坏或格式不兼容。", Store.RecoveryHint(data)),
+            _ => ("暂时无法读取媒体库。", Folder("请先保留数据文件夹和其中的错误日志，检查磁盘状态，稍后再试。"))
+        };
+    }
 
     public StartupFailureWindow(string data, Exception error, bool light)
     {
-        bool highContrast = SystemInformation.HighContrast;
+        var (reason, steps) = Explain(data, error);
         UiTheme.SetLight(light);
         Text = "HARMOVUE · 无法打开媒体库";
         Icon = Brand.AppIcon();
@@ -352,26 +346,25 @@ internal sealed class StartupFailureWindow : Form
         float s = DeviceDpi / 96f;
         int P(float value) => (int)Math.Round(value * s);
         ClientSize = new Size(P(560), P(420));
-        Font = new Font("Microsoft YaHei UI", UiTheme.TypeScale.Body);
+        Font = UiTheme.SharedFont("Microsoft YaHei UI", UiTheme.TypeScale.Body);
         BackColor = UiTheme.Surface; ForeColor = UiTheme.Ink;
         var heading = new Label
         {
             Text = "媒体库暂时无法打开", AutoSize = false, UseMnemonic = false, ForeColor = UiTheme.Ink, BackColor = BackColor,
-            Font = new Font(Font.FontFamily, UiTheme.TypeScale.Title, FontStyle.Bold), Bounds = new Rectangle(P(28), P(24), P(504), P(34))
+            Font = UiTheme.SharedFont(Font.Name, UiTheme.TypeScale.Title, FontStyle.Bold), Bounds = new Rectangle(P(28), P(24), P(504), P(34))
         };
         var detail = new Label
         {
-            Text = "你的媒体文件没有被修改。按下面的步骤恢复后重新打开 HARMOVUE。\n原因：" + FriendlyCause(error),
+            Text = reason + "\n媒体原文件未改动。",
             AutoSize = false, AutoEllipsis = true, UseMnemonic = false, ForeColor = UiTheme.Muted, BackColor = BackColor,
-            Font = new Font(Font.FontFamily, UiTheme.TypeScale.Label), Bounds = new Rectangle(P(28), P(62), P(504), P(46))
+            Font = UiTheme.SharedFont(Font.Name, UiTheme.TypeScale.Label), Bounds = new Rectangle(P(28), P(62), P(504), P(46))
         };
-        var plate = new SurfacePanel { Radius = (int)UiTheme.Corner.Card, BackColor = UiTheme.Surface, Bounds = new Rectangle(P(28), P(118), P(504), P(220)), Padding = new Padding(P(14)) };
+        var plate = new SurfacePanel { Radius = (int)UiTheme.Corner.Card, SolidSurface = true, BackColor = UiTheme.DetailSurface, Bounds = new Rectangle(P(28), P(118), P(504), P(220)), Padding = new Padding(P(14)) };
         var hint = new TextBox
         {
-            Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None, ScrollBars = ScrollBars.Vertical, WordWrap = true,
-            // Matches the middle of the plate gradient so the text field reads as part of it.
-            BackColor = highContrast ? SystemColors.Window : light ? UiTheme.Surface : Color.FromArgb(33, 36, 41), ForeColor = UiTheme.Ink, Dock = DockStyle.Fill,
-            Text = Store.RecoveryHint(data).ReplaceLineEndings("\r\n"), AccessibleName = "恢复指引", TabStop = true
+            Multiline = true, ReadOnly = true, BorderStyle = BorderStyle.None, WordWrap = true,
+            BackColor = plate.BackColor, ForeColor = UiTheme.Ink, Dock = DockStyle.Fill,
+            Text = steps.ReplaceLineEndings("\r\n"), AccessibleName = "恢复指引", TabStop = true
         };
         plate.Controls.Add(hint);
         var open = new UiButton { Text = "打开数据文件夹", Glyph = UiTheme.Folder, IconOnly = false, Style = UiButtonStyle.Primary, AccessibleName = "在资源管理器中打开数据文件夹",
@@ -385,7 +378,13 @@ internal sealed class StartupFailureWindow : Form
         Controls.AddRange([heading, detail, plate, open, close]);
         CancelButton = close;
         AcceptButton = open;
-        Shown += (_, _) => { UiTheme.WindowChrome(this, false); hint.SelectionLength = 0; open.Focus(); };
+        Shown += (_, _) =>
+        {
+            UiTheme.WindowChrome(this, false);
+            if ((1 + hint.GetLineFromCharIndex(hint.TextLength - 1)) * hint.Font.Height > hint.ClientSize.Height)
+                hint.ScrollBars = ScrollBars.Vertical;
+            hint.Select(0, 0);
+            open.Focus();
+        };
     }
-    protected override void Dispose(bool disposing) { if (disposing) Font?.Dispose(); base.Dispose(disposing); }
 }

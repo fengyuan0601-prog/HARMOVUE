@@ -6,7 +6,7 @@ namespace LocalMedia;
 public sealed partial class MainWindow
 {
     readonly Panel nowRail = new GlassCanvas() { Width = 320, Visible = false };
-    readonly UiListBox railQueue = new() { BackColor = UiTheme.Surface };
+    readonly TrackList railQueue = new() { AccessibleName = "播放队列预览" };
     Label railHeading = null!, railEmpty = null!;
     UiButton railQueueClose = null!, railQueueOpen = null!;
     List<Media>? albumPreview;
@@ -19,7 +19,6 @@ public sealed partial class MainWindow
     double queueReveal;
     bool railQueueDirty = true;
     Action? layoutAlbumShelf;
-    readonly List<int> railQueueIndices = [];
 
     void BuildNowRail()
     {
@@ -28,8 +27,10 @@ public sealed partial class MainWindow
         railQueueOpen = (UiButton)Button("查看全部", () => { queueDrawerOpen = false; Navigate("播放队列"); }, 104, 36);
         railQueueOpen.Style = UiButtonStyle.Quiet;
         railQueueClose = IconButton("收起播放队列", "\uE711", ToggleQueueDrawer);
-        railQueue.DoubleClick += (_, _) => { if (railQueue.SelectedIndex >= 0 && railQueue.SelectedIndex < railQueueIndices.Count) SelectQueue(railQueueIndices[railQueue.SelectedIndex]); };
-        railQueue.KeyDown += (_, e) => { if (e.KeyCode == Keys.Enter && railQueue.SelectedIndex >= 0 && railQueue.SelectedIndex < railQueueIndices.Count) { SelectQueue(railQueueIndices[railQueue.SelectedIndex]); e.Handled = true; } };
+        railQueue.ActivateSelection = () =>
+        {
+            if (railQueue.SelectedItem is { Media: not null } row) SelectQueue(row.Ordinal - 1);
+        };
         nowRail.Controls.AddRange([railHeading, railQueueOpen, railQueueClose, railQueue, railEmpty]);
         nowRail.Resize += (_, _) => { LayoutNowRail(); if (queueAnimating) SetQueueReveal(queueReveal); }; LayoutNowRail();
     }
@@ -43,8 +44,7 @@ public sealed partial class MainWindow
         double from = nowRail.Visible ? queueReveal : 0;
         double target = queueDrawerOpen ? 1 : 0;
         queueAnimating = true;
-        // The drawer overlays the library. Revealing it must not shrink the
-        // table or shelf and synchronously rebuild the backdrop underneath.
+        // Reserve the final width once, then reveal by clipping only the rail.
         SetQueueReveal(from);
         LayoutQueueDrawer();
         layoutImmersiveMusic?.Invoke();
@@ -70,7 +70,22 @@ public sealed partial class MainWindow
     {
         bool show = (queueDrawerOpen || queueAnimating) && !immersiveVideo && !full;
         queueShortcut.Selected = queueDrawerOpen;
-        int width = Math.Min((int)(300 * (dpiReady ? dpiFactor : 1)), Math.Max(1, ClientSize.Width - nav.Width));
+        float scale = dpiReady ? dpiFactor : 1;
+        int width = Math.Min((int)((ClientSize.Width < 1080 * scale ? 264 : 296) * scale), Math.Max(1, ClientSize.Width - nav.Width));
+        var padding = content.Padding;
+        bool dock = show && page != "正在播放" && (ClientSize.Width >= 1110 * scale || page == "视频库" && useCards);
+        int right = dock ? width + (int)(12 * scale) : padding.Left;
+        if (padding.Right != right)
+        {
+            var shelf = cards as VirtualMediaShelf;
+            var shown = shelf?.VisibleItemIndices;
+            int anchor = shelf == null || shown == null || shown.Count == 0 ? -1 :
+                shown.Contains(shelf.SelectedIndex) ? shelf.SelectedIndex : shown[0];
+            int offset = anchor < 0 ? 0 : shelf!.GetItemBounds(anchor).Top;
+            content.Padding = new Padding(padding.Left, padding.Top, right, padding.Bottom);
+            if (anchor >= 0) shelf!.AlignAnchor(anchor, offset);
+            if (videoDetails != null) CloseVideoDetails(false);
+        }
         int top = Math.Min(toolbar.Height, Math.Max(0, ClientSize.Height - 1));
         int height = Math.Max(1, ClientSize.Height - playerBar.Height - top);
         nowRail.SetBounds(ClientSize.Width - width, top, width, height);
@@ -140,30 +155,28 @@ public sealed partial class MainWindow
             var entries = new List<MediaRow>();
             for (int index = start; index < Math.Min(session.Queue.Count, start + previewSize); index++)
                 if (store.FindById(session.Queue[index]) is { } item)
-                    entries.Add(new MediaRow(item, (item.Artist.Length > 0 ? item.Artist + " · " : "") + DurationText(item.Duration), index + 1));
-            if (!railQueue.Items.Cast<MediaRow>().SequenceEqual(entries))
-            {
-                railQueue.BeginUpdate();
-                try
-                {
-                    railQueue.Items.Clear();
-                    railQueue.Items.AddRange(entries.ToArray());
-                    railQueueIndices.Clear();
-                    railQueueIndices.AddRange(entries.Select(entry => entry.Ordinal - 1));
-                    selectionChanged = true;
-                }
-                finally { railQueue.EndUpdate(); }
-            }
+                    entries.Add(new MediaRow(item, index + 1));
+            railQueue.Read = index => entries[index];
+            railQueue.RowCount = entries.Count;
+            railQueue.Invalidate();
+            selectionChanged = true;
             railQueueDirty = false;
             railWindowStart = start;
         }
         railHeading.Text = "播放队列" + (session.Queue.Count > 0 ? "  ·  " + session.Queue.Count : "");
-        railEmpty.Visible = railQueue.Items.Count == 0;
-        if (selectionChanged) railQueue.SelectedIndex = railQueueIndices.IndexOf(session.Index);
+        railEmpty.Visible = railQueue.RowCount == 0;
+        int ordinal = player.Current == null || player.Paused ? 0 : session.Index + 1;
+        if (railQueue.PlayingOrdinal != ordinal) { railQueue.PlayingOrdinal = ordinal; railQueue.Invalidate(); }
+        if (selectionChanged)
+        {
+            int index = 0;
+            while (index < railQueue.RowCount && railQueue.Read(index).Ordinal != session.Index + 1) index++;
+            railQueue.SelectRow(index);
+        }
         railPlaybackIndex = session.Index;
     }
     static string AlbumName(Media media) => string.IsNullOrWhiteSpace(media.Album) ? Path.GetFileName(media.Folder.TrimEnd(Path.DirectorySeparatorChar)) : media.Album;
-    sealed record ShelfAlbum(string Key, List<Media> Items);
+    internal sealed record ShelfAlbum(string Key, List<Media> Items);
     void AlbumShelf(string mode)
     {
         string key = ShelfKey(mode);
@@ -181,7 +194,6 @@ public sealed partial class MainWindow
         var shelf = AcquireShelf("music-" + mode, $"{key}|{musicShelfPage}|{ShelfSignature(entries)}", false, out bool unchanged);
         if (unchanged) { ShowShelf(shelf); return; }
         shelf.SetItems(entries);
-        shelfItems[shelf] = entries;
         shelf.CoverLoader = (item, cancel) => LoadShelfCover(shelf, item, ((ShelfAlbum)item.Tag!).Items[0], cancel);
         void Open(VirtualShelfItem item) { var album = (ShelfAlbum)item.Tag!; albumPreview = null; PushLocation(); group = (mode == "专辑" ? "专辑ID：" : "歌手：") + album.Key; Render(); }
         void PlayAlbum(VirtualShelfItem item) { SelectAlbum(((ShelfAlbum)item.Tag!).Items); PlayRailSelection(); }

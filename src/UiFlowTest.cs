@@ -27,6 +27,50 @@ static class UiFlowTest
             "open request: media, CUE, playlist and folder are separated; duplicates, other types and missing files are not opened");
         Check(!OpenRequest.IsOpenable(@"C:\x\setup.exe") && !OpenRequest.IsOpenable(@"C:\x\photo.jpg") && OpenRequest.IsOpenable(@"C:\x\song.FLAC") && OpenRequest.IsOpenable(@"C:\x\a.M3U"),
             "only media, playlist and CUE extensions are openable");
+        using (var list = new TrackList())
+        {
+            int reads = 0, observed = -1;
+            var repeated = new Media { Title = "潮汐" };
+            list.Read = row => { reads++; return new(repeated, row + 1); };
+            list.CurrentCellChanged += (_, _) => observed = list.SelectedIndex;
+            list.RowCount = 100_000;
+            list.CreateControl();
+            list.SelectRow(99_999);
+            Check(observed == 99_999 && list.SelectedItem.Ordinal == 100_000 && list.SelectedItem.Media == repeated && reads < 500,
+                "large playlists resolve only visible rows and select the last occurrence");
+            list.RowCount = 0;
+            Check(list.SelectedIndex == -1 && list.SelectedItem.Media == null, "empty playlist has no actionable selection");
+        }
+        using (var table = new DataGridView())
+        {
+            int checks = 0;
+            using var availability = new GridFileAvailability(table, _ => true, _ => { checks++; return true; });
+            var held = new Media { Path = @"\\harmovue-test.invalid\share\held.mkv", NetworkHold = true };
+            Check(availability.Get(held, 0) == false && checks == 0,
+                "displaying a held item returns offline before scheduling any file check");
+        }
+        using (var table = new DataGridView())
+        using (var remote = new ManualResetEventSlim())
+        using (var resume = new ManualResetEventSlim())
+        using (var local = new ManualResetEventSlim())
+        using (var finished = new ManualResetEventSlim())
+        {
+            bool Probe(string file)
+            {
+                if (SafeValues.IsNetworkPath(file)) { remote.Set(); resume.Wait(); finished.Set(); }
+                else local.Set();
+                return true;
+            }
+            using var availability = new GridFileAvailability(table, Probe, _ => true);
+            try
+            {
+                availability.Get(new Media { Path = @"\\harmovue-test.invalid\share\slow.mp4" }, 0);
+                Check(remote.Wait(5000), "a delayed network probe is in progress on a worker");
+                availability.Get(new Media { Path = Path.Combine(data, "local.flac") }, 1);
+                Check(local.Wait(3000), "a local grid row is checked before a stalled network probe returns");
+            }
+            finally { resume.Set(); if (remote.IsSet) finished.Wait(5000); }
+        }
         var merged = OpenRequest.MergeBatch([[dir + @"\第10集.mp4"], [dir + @"\第2集.mp4"], [dir + @"\第1集.mp4", dir + @"\第2集.mp4"]]);
         Check(merged.SequenceEqual([dir + @"\第1集.mp4", dir + @"\第2集.mp4", dir + @"\第10集.mp4"]), "Explorer multi-select batch merges into one natural-order queue");
         Check(OpenRequest.MergeBatch([["b", "a"]]).SequenceEqual(["b", "a"]), "a single request keeps its own order");
@@ -59,6 +103,10 @@ static class UiFlowTest
         Check(lines[0] == "时长  01:02:05   观看  未看完（01:01）   画面  1920 × 1080" && lines[1] == "格式  H.264   分类  课程   大小  700.0 MB",
             "video detail values all carry field labels: " + string.Join(" | ", lines));
 
+        video.Codec = "视频：Google VP9 / 音频：";
+        Check(!MainWindow.VideoDetailLines(video)[1].Contains("音频："), "silent video details do not show an empty audio label");
+        Check(Enrichment.SafeCacheId(Guid.NewGuid().ToString("D")), "both supported media ID forms allow cached frames");
+
         // V1: video columns use video terms; an unwatched video shows no 00:00.
         Check(MainWindow.GridHeadings("视频库").SequenceEqual(["标题", "分类", "文件夹", "时长", "观看"]) && MainWindow.GridHeadings("音乐库")[1] == "歌手",
             "video list headings use video terms");
@@ -66,11 +114,34 @@ static class UiFlowTest
             && MainWindow.VideoStatusText(new Media { Watch = "已看", Position = 0 }, true) == "播放中", "video status shows progress only when there is some");
         Check(MainWindow.FilterLabel(@"目录：E:\媒体\电影") == "电影" && MainWindow.FilterLabel("分类：课程") == "课程" && MainWindow.FilterLabel("未看") == "未看", "filter pill labels are short names");
 
+        var cover = CoverSource.From(new Media { Path = dir + @"\video.mp4", CoverPath = dir + @"\manual.png" }, data);
+        var updates = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { dir + @"\POSTER.PNG" };
+        Check(cover.Candidates().First() == cover.CoverPath && cover.AffectedBy(updates),
+            "manual art stays first and a watched poster update refreshes the relevant cover");
+        updates.Clear(); updates.Add(dir + @"\other\poster.jpg");
+        Check(!cover.AffectedBy(updates) && !CoverSource.From(HeldItem(), data).Candidates().Any(),
+            "unrelated images do not refresh the shelf and a held path never yields file candidates");
+        static Media HeldItem() => new() { Path = @"\\harmovue-test.invalid\share\held.mp4", NetworkHold = true };
+
         // U17: the album wall signature ignores play history.
         var shelfA = new[] { new VirtualShelfItem("k1", "晨光", "乐队"), new VirtualShelfItem("k2", "夜航", "乐队") };
         var shelfB = new[] { new VirtualShelfItem("k1", "晨光", "乐队"), new VirtualShelfItem("k2", "夜航", "乐队") };
         Check(MainWindow.ShelfSignature(shelfA) == MainWindow.ShelfSignature(shelfB) && MainWindow.ShelfSignature(shelfA) != MainWindow.ShelfSignature(shelfA.Take(1)),
             "unchanged shelf content keeps the album wall (and its scroll)");
+
+        var album = new MainWindow.ShelfAlbum("k1", [new Media { Path = dir + @"\song.flac" }]);
+        var albums = new[] { shelfA[0] with { Tag = album } };
+        string albumVersion = MainWindow.ShelfSignature(albums);
+        var restored = new MainWindow.ShelfAlbum("k1", [new Media { Path = album.Items[0].Path, Id = album.Items[0].Id }]);
+        Check(MainWindow.ShelfSignature([shelfA[0] with { Tag = restored }]) != albumVersion,
+            "restoring a different instance of the same album replaces stale playback targets");
+        album.Items[0].LastPlayed = DateTime.UtcNow;
+        Check(MainWindow.ShelfSignature(albums) == albumVersion, "playback alone keeps a shelf's position and cached artwork");
+        album.Items[0].CoverPath = dir + @"\poster.jpg";
+        Check(MainWindow.ShelfSignature(albums) != albumVersion, "changing local album artwork invalidates the displayed cover");
+        albumVersion = MainWindow.ShelfSignature(albums);
+        album.Items.Add(new Media { Path = dir + @"\new.flac" });
+        Check(MainWindow.ShelfSignature(albums) != albumVersion, "the album play action sees added tracks even when title and artist are unchanged");
 
         // P4: update check parsing and schedule.
         Check(UpdateCheck.ParseTag("v1.2.0") == new Version(1, 2, 0) && UpdateCheck.ParseTag("1.1") == new Version(1, 1, 0) && UpdateCheck.ParseTag("v1.2.0-beta") == null && UpdateCheck.ParseTag("latest") == null,

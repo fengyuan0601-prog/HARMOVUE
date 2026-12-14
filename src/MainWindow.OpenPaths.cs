@@ -107,17 +107,17 @@ public sealed partial class MainWindow
             {
                 var classified = OpenRequest.Classify(paths, Directory.Exists, File.Exists);
                 var media = new List<Media>();
-                foreach (var path in classified.Media) { cancel.ThrowIfCancellationRequested(); media.Add(Scanner.Read(path)); }
-                foreach (var path in classified.Cues) { cancel.ThrowIfCancellationRequested(); media.AddRange(Scanner.Cue(path)); }
+                using var reader = new Enrichment.ProbeSession();
+                foreach (var path in classified.Media) media.Add(Scanner.ReadForOpen(store, path, reader, cancel));
+                foreach (var path in classified.Cues) { cancel.ThrowIfCancellationRequested(); media.AddRange(Scanner.Cue(path, cancel)); }
                 return (Request: classified, Media: media);
             }, cancel);
-            if (cancel.IsCancellationRequested || shuttingDown || !ReferenceEquals(openingFiles, request)) return;
+            if (cancel.IsCancellationRequested || shuttingDown || restoringLibrary || generation != scanGeneration || !ReferenceEquals(openingFiles, request)) return;
             var list = opened.Media;
             store.Upsert(list.Where(m => m.Cue.Length == 0));
             foreach (var cue in list.Where(m => m.Cue.Length != 0).GroupBy(m => m.Cue, StringComparer.OrdinalIgnoreCase))
                 store.UpsertCue(cue.Key, cue.DistinctBy(m => m.Key));
-            var byKey = store.Media.ToDictionary(m => m.Key);
-            var resolved = list.Select(m => byKey.GetValueOrDefault(m.Key)).OfType<Media>().ToList();
+            var resolved = store.ResolveMedia(list);
             if (resolved.Count > 0)
             {
                 // Two queues: play the first item's kind, queue the rest of that kind.

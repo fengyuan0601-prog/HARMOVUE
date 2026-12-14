@@ -11,13 +11,15 @@ public sealed partial class Playback
     sealed record SubtitleBatch(long Generation, long? Entry, Media Media, List<PreparedSubtitle> Files, List<Exception> Errors, bool Select, bool Remember);
     readonly ConcurrentQueue<SubtitleBatch> subtitleResults = new();
     readonly object subtitleResultGate = new();
-    static readonly SemaphoreSlim subtitleWorkers = new(2, 2);
+    static readonly FileProbePool subtitleReaders = new();
+    bool pendingSubtitleSelection;
     CancellationTokenSource? subtitleCancel;
     long subtitleGeneration;
 
     void CancelSubtitles()
     {
         subtitleGeneration++;
+        pendingSubtitleSelection = false;
         subtitleCancel?.Cancel(); subtitleCancel?.Dispose(); subtitleCancel = null;
         lock (subtitleResultGate)
             while (subtitleResults.TryDequeue(out var result)) foreach (var file in result.Files) file.Lease.Dispose();
@@ -31,6 +33,7 @@ public sealed partial class Playback
         CancelSubtitles();
         if (Current is not Media owner || path == null && owner.Kind != "video") return;
         var source = new Media { Path = currentSource?.Path ?? owner.Path, Kind = owner.Kind, SubCodepage = owner.SubCodepage, ExternalSubtitles = owner.ExternalSubtitles.ToList() };
+        pendingSubtitleSelection = select;
         long generation = subtitleGeneration;
         long? entry = currentEntry;
         var cancellation = subtitleCancel = new CancellationTokenSource();
@@ -38,9 +41,10 @@ public sealed partial class Playback
         _ = Task.Run(async () =>
         {
             var files = new List<PreparedSubtitle>(); var errors = new List<Exception>(); bool entered = false;
+            var slots = subtitleReaders.ForWorker(source.Path, path ?? source.ExternalSubtitles.FirstOrDefault(SafeValues.IsNetworkPath));
             try
             {
-                await subtitleWorkers.WaitAsync(token).ConfigureAwait(false); entered = true;
+                await slots.WaitAsync(token).ConfigureAwait(false); entered = true;
                 var paths = path == null ? Subtitles.Discover(source) : [path];
                 foreach (string candidate in paths.Take(128))
                 {
@@ -50,7 +54,7 @@ public sealed partial class Playback
                         string prepared = Subtitles.Prepare(candidate, source.SubCodepage, Path.Combine(store.DirectoryPath, "cache"), out var lease);
                         files.Add(new PreparedSubtitle(candidate, prepared, lease));
                     }
-                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.Text.DecoderFallbackException) { errors.Add(e); }
+                    catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException) { errors.Add(e); }
                 }
                 token.ThrowIfCancellationRequested();
                 lock (subtitleResultGate)
@@ -64,7 +68,7 @@ public sealed partial class Playback
             }
             catch (OperationCanceledException) { }
             catch (Exception e) { if (!token.IsCancellationRequested) subtitleResults.Enqueue(new SubtitleBatch(generation, entry, owner, [], [e], select, remember)); }
-            finally { foreach (var file in files) file.Lease.Dispose(); if (entered) subtitleWorkers.Release(); }
+            finally { foreach (var file in files) file.Lease.Dispose(); if (entered) slots.Release(); }
         });
     }
 
@@ -77,6 +81,7 @@ public sealed partial class Playback
             try
             {
                 if (!Live()) continue;
+                pendingSubtitleSelection = false;
                 foreach (var error in result.Errors)
                 {
                     Diagnostics.Log(store.DirectoryPath, error);
@@ -92,19 +97,14 @@ public sealed partial class Playback
                         if (result.Select)
                         {
                             TrackChanged();
-                            if (result.Remember)
-                            {
-                                if (!result.Media.ExternalSubtitles.Contains(file.Source, StringComparer.OrdinalIgnoreCase)) result.Media.ExternalSubtitles.Add(file.Source);
-                                result.Media.Subtitle = Engine.Get("sid"); store.SaveMetadata(result.Media);
-                            }
+                            if (result.Remember) RememberSubtitle(result.Media, file.Source);
                         }
                     }
                     catch (Exception e) { Diagnostics.Log(store.DirectoryPath, e); Failed?.Invoke("外挂字幕加载失败，请检查字幕文件。"); }
                 }
                 if (Live() && !result.Select)
                 {
-                    if (result.Media.Subtitle == "auto") ChoosePreferredSubtitle();
-                    else Safe(() => Engine.Set("sid", result.Media.Subtitle));
+                    Safe(() => RestoreTrack("sid", result.Media, subtitlesReady: true));
                     if (result.Files.Count > 0) TrackChanged();
                 }
             }

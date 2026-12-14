@@ -131,18 +131,13 @@ public sealed partial class MainWindow
         var tabs = new List<UiButton>();
         foreach (string label in music ? new[] { "歌曲", "专辑", "歌手", "文件夹" } : new[] { "全部视频", "文件夹" })
         {
-            var tab = (UiButton)Button(label, () =>
+            tabs.Add(TabButton(label, () =>
             {
                 if ((music ? libraryMode : videoLibraryMode) == label && group == "全部") return;
                 PushLocation();
                 if (music) libraryMode = label; else videoLibraryMode = label;
                 group = "全部"; Render();
-            }, label.Length > 2 ? 98 : 78, 40);
-            tab.Font = OwnedFont(10);
-            tab.Style = UiButtonStyle.Tab;
-            tab.ForeColor = UiTheme.Muted;
-            tab.Margin = new Padding(0, 0, 6, 4);
-            tabs.Add(tab);
+            }));
         }
         var back = Button("返回", () => { if (!GoBack()) { group = "全部"; Render(); } }, 112, 40); // Glyph plus label; 88 truncated to "返…".
         ((UiButton)back).Glyph = "\uE72B";

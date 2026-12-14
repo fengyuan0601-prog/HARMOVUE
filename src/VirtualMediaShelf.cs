@@ -9,27 +9,20 @@ namespace LocalMedia;
 internal sealed record VirtualShelfItem(string Id, string Title, string Detail,
     object? Tag = null, string Glyph = UiTheme.Music, double Progress = 0);
 
-// One HWND for a shelf, regardless of its logical item count. Artwork work is
-// limited to the viewport and shares two process-wide slots across old/new
-// pages; disposing a page cancels requests without waiting on a slow drive.
+// A single HWND represents the entire shelf. Requests are scoped to the
+// visible items, while completed pictures survive scrolling and navigation.
 internal sealed partial class VirtualMediaShelf : GlassCanvas
 {
-    static readonly SemaphoreSlim coverSlots = new(2, 2);
     const int CacheLimit = 64;
     IReadOnlyList<VirtualShelfItem> items = [];
     readonly Dictionary<int, Bitmap?> covers = [];
-    readonly LinkedList<int> cacheOrder = [];
-    readonly Dictionary<int, LinkedListNode<int>> cacheNodes = [];
-    readonly HashSet<int> requested = [];
+    readonly Dictionary<int, CancellationTokenSource> requested = [];
     readonly HashSet<int> reload = [];
     readonly Dictionary<string, (string Text, Color? Color)> details = new(StringComparer.Ordinal);
-    readonly object resultGate = new();
-    readonly HashSet<Bitmap> postedImages = [];
-    CancellationTokenSource lifetime = new();
     bool videoMode, arranging, disposed, initialized;
     float uiScale = 1;
     int columns = 1, edge = 200, imageHeight = 200, rowHeight = 290, gap = 28, selected = -1, hot = -1;
-    int activeWorkers, generation, contentHeight;
+    int generation, contentHeight;
     Control? footer;
     Font? titleFont, detailFont, glyphFont, badgeFont;
 
@@ -66,23 +59,28 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
     public int SelectedIndex { get => selected; set => SelectItem(value, true); }
     internal void SelectWithoutScrolling(int index) => SelectItem(index, false);
 
-    internal void RestoreViewport(int index, int top, int topOffset)
+    internal void AlignAnchor(int top, int topOffset)
+    {
+        int y = GetItemBounds(top).Top - AutoScrollPosition.Y;
+        AutoScrollPosition = new Point(0, Math.Max(0, y - topOffset));
+    }
+
+    internal void RestoreViewport(int index, int top, int topOffset, bool reveal = false)
     {
         if (index < 0 || index >= items.Count) return;
-        if (top >= 0 && top < items.Count)
-        {
-            int contentY = GetItemBounds(top).Top - AutoScrollPosition.Y;
-            AutoScrollPosition = new Point(0, Math.Max(0, contentY - topOffset));
-            SelectItem(index, false);
-        }
-        else SelectItem(index, true);
+        bool anchored = (uint)top < (uint)items.Count;
+        if (anchored) AlignAnchor(top, topOffset);
+        // A transport bar can shorten the viewport while playing. Keep the
+        // saved offset on passive refresh, reveal the selection on return.
+        SelectItem(index, reveal || !anchored);
     }
 
     internal event Action? ViewportScrolled;
     public int ContentHeight => contentHeight;
+    internal IReadOnlyList<VirtualShelfItem> Items => items;
     public int ItemCount => items.Count;
     public int CoverCacheCount => covers.Count;
-    public int PendingCoverCount => activeWorkers;
+    public int PendingCoverCount => requested.Count;
     public int LastPaintedItemCount { get; private set; }
     public IReadOnlyList<int> VisibleItemIndices => VisibleIndices();
 
@@ -92,8 +90,8 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
         ResetCoverFeedback();
         RestartCoverRequests();
         foreach (var image in covers.Values) image?.Dispose();
-        covers.Clear(); cacheOrder.Clear(); cacheNodes.Clear(); requested.Clear(); reload.Clear(); details.Clear();
-        activeWorkers = 0; items = value.ToArray(); selected = -1; hot = -1;
+        covers.Clear(); reload.Clear(); details.Clear();
+        items = value.ToArray(); selected = -1; hot = -1;
         AutoScrollPosition = Point.Empty;
         ArrangeShelf();
         AccessibilityNotifyClients(AccessibleEvents.Reorder, -1);
@@ -110,7 +108,7 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
     {
         if (disposed) return;
         for (int index = 0; index < items.Count; index++)
-            if (predicate(items[index]) && (covers.ContainsKey(index) || requested.Contains(index))) reload.Add(index);
+            if (predicate(items[index]) && (covers.ContainsKey(index) || requested.ContainsKey(index))) reload.Add(index);
         PumpCovers();
     }
 
@@ -176,26 +174,21 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
             return;
         }
         // Missing artwork may now be available (for example a reconnected
-        // media drive). Retry only the visible window, still two at a time.
+        // media drive). Retry missing covers as they come into view.
         foreach (int index in covers.Where(pair => pair.Value == null).Select(pair => pair.Key).ToArray())
-        {
             covers.Remove(index);
-            if (cacheNodes.Remove(index, out var node)) cacheOrder.Remove(node);
-        }
         Invalidate(); PumpCovers();
     }
 
     void RestartCoverRequests()
     {
-        lock (resultGate)
+        generation++;
+        foreach (var (index, request) in requested.ToArray())
         {
-            generation++;
-            foreach (var image in postedImages) image.Dispose();
-            postedImages.Clear();
+            if (covers.ContainsKey(index)) reload.Add(index);
+            request.Cancel();
         }
-        lifetime.Cancel(); lifetime.Dispose(); lifetime = new();
-        foreach (int index in requested) if (covers.ContainsKey(index)) reload.Add(index);
-        requested.Clear(); activeWorkers = 0;
+        requested.Clear();
     }
 
     protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); ResetFonts(); }
@@ -244,7 +237,6 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
             graphics.FillRectangle(background, cover);
             if (covers.TryGetValue(index, out var image) && image != null)
             {
-                TouchCache(index);
                 float scale = Math.Min(cover.Width / (float)image.Width, cover.Height / (float)image.Height);
                 float width = image.Width * scale, height = image.Height * scale;
                 graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -352,7 +344,7 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
     protected override void OnHandleDestroyed(EventArgs e)
     {
         // Workers for this handle can no longer post back. Retire them by
-        // generation so activeWorkers is released and a recreated handle
+        // generation so outstanding work is released and a recreated handle
         // resumes loading artwork for the page.
         if (!disposed) { ResetCoverFeedback(); RestartCoverRequests(); }
         base.OnHandleDestroyed(e);
@@ -405,8 +397,9 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
         if (scroll && next >= 0)
         {
             Rectangle bounds = GetItemBounds(next); int y = -AutoScrollPosition.Y;
-            if (bounds.Top < 0) y += bounds.Top;
-            else if (bounds.Bottom > ClientSize.Height) y += bounds.Bottom - ClientSize.Height;
+            int inset = Math.Clamp((ClientSize.Height - bounds.Height) / 2, 0, P(6));
+            if (bounds.Top < 0 || bounds.Height > ClientSize.Height) y += bounds.Top - inset;
+            else if (bounds.Bottom > ClientSize.Height) y += bounds.Bottom - ClientSize.Height + inset;
             if (y != -AutoScrollPosition.Y) ResetCoverFeedback();
             AutoScrollPosition = new Point(0, Math.Max(0, y));
         }
@@ -415,56 +408,50 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
         PumpCovers();
     }
 
-    void TouchCache(int index)
-    {
-        if (cacheNodes.TryGetValue(index, out var node)) { cacheOrder.Remove(node); cacheOrder.AddLast(node); }
-    }
     void PumpCovers()
     {
-        var loader = CoverLoader;
-        if (disposed || !Visible || !IsHandleCreated || loader == null || activeWorkers >= 2) return;
-        foreach (int index in VisibleIndices())
+        if (disposed || !Visible || !IsHandleCreated || CoverLoader is not { } loader) return;
+        var visible = VisibleIndices();
+        foreach (var (index, request) in requested.ToArray())
         {
-            if (requested.Contains(index) || covers.ContainsKey(index) && !reload.Contains(index)) continue;
+            if (visible.Contains(index) && !reload.Contains(index)) continue;
+            requested.Remove(index);
+            if (covers.ContainsKey(index)) reload.Add(index);
+            request.Cancel();
+        }
+        foreach (int index in visible)
+        {
+            if (requested.ContainsKey(index) || covers.ContainsKey(index) && !reload.Contains(index)) continue;
             reload.Remove(index);
-            requested.Add(index); activeWorkers++;
-            int revision = generation; var item = items[index]; var token = lifetime.Token;
-            _ = Task.Run(async () =>
-            {
-                Bitmap? image = null; bool entered = false;
-                try { await coverSlots.WaitAsync(token).ConfigureAwait(false); entered = true; token.ThrowIfCancellationRequested(); image = await loader(item, token).ConfigureAwait(false); token.ThrowIfCancellationRequested(); }
-                catch (OperationCanceledException) { }
-                catch (Exception error) { UiPerformance.Record("cover_failure", 0, error.GetType().Name); }
-                finally { if (entered) coverSlots.Release(); }
-                if (token.IsCancellationRequested || disposed || !IsHandleCreated) { image?.Dispose(); return; }
-                Bitmap? result = image;
-                lock (resultGate)
-                {
-                    if (disposed || generation != revision || token.IsCancellationRequested) { result?.Dispose(); return; }
-                    if (result != null) postedImages.Add(result);
-                }
-                try
-                {
-                    BeginInvoke((Action)(() =>
-                    {
-                        lock (resultGate) if (result != null && !postedImages.Remove(result)) return;
-                        if (disposed || generation != revision) { result?.Dispose(); return; }
-                        requested.Remove(index); activeWorkers = Math.Max(0, activeWorkers - 1);
-                        if (reload.Contains(index)) { result?.Dispose(); PumpCovers(); return; }
-                        if (covers.Remove(index, out var earlier)) earlier?.Dispose();
-                        if (cacheNodes.Remove(index, out var oldNode)) cacheOrder.Remove(oldNode);
-                        covers[index] = result; cacheNodes[index] = cacheOrder.AddLast(index);
-                        while (covers.Count > CacheLimit && cacheOrder.First is { } oldest)
-                        {
-                            int old = oldest.Value; cacheOrder.RemoveFirst(); cacheNodes.Remove(old);
-                            if (covers.Remove(old, out var previous)) previous?.Dispose();
-                        }
-                        Invalidate(GetItemBounds(index)); PumpCovers();
-                    }));
-                }
-                catch (InvalidOperationException) { lock (resultGate) if (result != null && postedImages.Remove(result)) result.Dispose(); }
-            });
-            if (activeWorkers >= 2) break;
+            var request = new CancellationTokenSource();
+            requested[index] = request;
+            _ = Load(index, request, loader);
+        }
+    }
+
+    // Request ownership and all bitmaps live on the UI thread. Only the
+    // visible window is queued. FileProbePool bounds native I/O across pages.
+    async Task Load(int index, CancellationTokenSource request, Func<VirtualShelfItem, CancellationToken, Task<Bitmap?>> loader)
+    {
+        Bitmap? image = null;
+        try
+        {
+            image = await loader(items[index], request.Token);
+            if (request.IsCancellationRequested || disposed) return;
+            if (covers.Remove(index, out var previous)) previous?.Dispose();
+            covers[index] = image; image = null;
+            Invalidate(GetItemBounds(index));
+            if (covers.Count > CacheLimit)
+                foreach (int old in covers.Keys.Where(i => !ClientRectangle.IntersectsWith(GetItemBounds(i))).Take(covers.Count - CacheLimit).ToArray())
+                    if (covers.Remove(old, out var evicted)) evicted?.Dispose();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { UiPerformance.Record("cover_failure", 0, error.GetType().Name); }
+        finally
+        {
+            if (requested.GetValueOrDefault(index) == request) requested.Remove(index);
+            request.Dispose();
+            image?.Dispose();
         }
     }
 
@@ -484,7 +471,7 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
         readonly int revision = owner.generation;
         bool Valid => !owner.disposed && owner.generation == revision && index >= 0 && index < owner.items.Count;
         public override string? Name { get => Valid ? owner.items[index].Title : ""; set { } }
-        public override string? Description => Valid ? owner.items[index].Detail + (owner.items[index].Id == owner.playingId ? " · 播放中" : "") : "";
+        public override string? Description => Valid ? (owner.details.TryGetValue(owner.items[index].Id, out var status) ? status.Text : owner.items[index].Detail) + (owner.items[index].Id == owner.playingId ? " · 播放中" : "") : "";
         public override AccessibleRole Role => AccessibleRole.ListItem;
         public override AccessibleObject? Parent => parent;
         public override Rectangle Bounds => Valid && owner.IsHandleCreated ? owner.RectangleToScreen(Rectangle.Intersect(owner.GetItemBounds(index), owner.ClientRectangle)) : Rectangle.Empty;
@@ -499,10 +486,10 @@ internal sealed partial class VirtualMediaShelf : GlassCanvas
     {
         if (disposing && !disposed)
         {
-            lock (resultGate) { disposed = true; foreach (var image in postedImages) image.Dispose(); postedImages.Clear(); }
+            disposed = true;
+            RestartCoverRequests();
             rimFade?.Dispose();
-            generation++; lifetime.Cancel(); lifetime.Dispose();
-            foreach (var image in covers.Values) image?.Dispose(); covers.Clear(); cacheOrder.Clear(); cacheNodes.Clear(); requested.Clear();
+            foreach (var image in covers.Values) image?.Dispose(); covers.Clear();
             titleFont?.Dispose(); detailFont?.Dispose(); glyphFont?.Dispose(); badgeFont?.Dispose(); titleFont = detailFont = glyphFont = badgeFont = null;
             items = []; details.Clear(); selected = hot = -1;
             ItemClick = ItemDoubleClick = null; ItemActivate = null; ItemContextMenu = null; CoverLoader = null;

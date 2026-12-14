@@ -28,18 +28,34 @@ internal static class ArtworkAuditTest
             check(store.Revision > browse && store.SearchRevision > search, "changing searchable metadata invalidates both snapshots");
 
             File.Move(before, after);
-            var moved = store.ApplyVideoRenames([new(before, after)], [mediaRoot], default);
+            var moved = store.ApplyMoves(Store.VerifyMoves([new(before, after)], [mediaRoot], default), default);
             check(moved.Count == 1 && store.BrowsableMedia().Contains(index) && index.Path == after && index.Position == 4 && index.Favorite,
                 "watched rename keeps the same video record and its progress");
 
             string anotherPath = Path.Combine(mediaRoot, "rescanned.mp4");
             File.Move(after, anotherPath);
-            var duplicate = new Media { Path = anotherPath, Kind = "video", Title = "rescanned", Bookmarks = [3] };
+            var duplicate = new Media { Path = anotherPath, Kind = "video", Title = "rescanned", Bookmarks = [3],
+                SubCodepage = "big5", Audio = "2", Subtitle = "no", SubDelay = 0.5, AudioDelay = -0.3 };
+            var english = new MediaTrack("2", "English", "eng", "aac", "2", false, true, true);
+            var chinese = english with { Id = "1", Title = "普通话", Language = "chi" };
+            var hint = duplicate.AudioHint = english.Hint(duplicate);
+            check(MediaTrack.Resolve(duplicate, "2", hint, [english with { Id = "1", Default = false }, chinese with { Id = "2" }]) == "1"
+                && MediaTrack.Resolve(duplicate, "2", hint, [chinese with { Id = "2" }]) == "auto"
+                && MediaTrack.Resolve(duplicate, "no", null, [english]) == "no",
+                "track order follows metadata, missing selections fall back and an explicit off stays off");
+            var identical = new[] { english, english with { Id = "1" } };
+            check(MediaTrack.Resolve(duplicate, "2", hint, identical) == "2"
+                && MediaTrack.Resolve(duplicate, "2", hint with { Size = hint.Size + 1 }, identical) == "auto"
+                && MediaTrack.Resolve(duplicate, "2", null, [english]) == "2"
+                && MediaTrack.Resolve(duplicate, "2", null, [chinese]) == "auto",
+                "ambiguous tracks use a number only for an unchanged source, legacy IDs need a live track");
             store.Upsert([duplicate]);
             store.State.Video.Queue = [index.Id, duplicate.Id, index.Id];
             store.State.Lists.Add(new MediaList { Name = "Test", Video = true, Items = [duplicate.Id] });
             store.RefreshVideoFiles(default, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { after });
             var recovered = store.RecoverMissingVideo(index, duplicate, null, default);
+            check(index.AudioHint == hint && index is { SubCodepage: "big5", Audio: "2", Subtitle: "no", SubDelay: 0.5, AudioDelay: -0.3 },
+                "manual recovery retains saved track choices, encoding and sync from the other copy");
             check(recovered.RemovedId == duplicate.Id && store.FindById(duplicate.Id) == null && store.FindById(index.Id) is { Favorite: true, Position: 4 }
                 && index.Path == anotherPath && index.Bookmarks.SequenceEqual([2d, 3d]) && store.State.Video.Queue.All(id => id == index.Id)
                 && store.State.Lists[0].Items.Single() == index.Id && File.Exists(anotherPath), "manual recovery merges the duplicate and preserves all queue occurrences and collection references");
@@ -100,7 +116,7 @@ internal static class ArtworkAuditTest
                 "renaming an album folder keeps the song record, favorite, playlist entry and lyrics calibration");
             string renamed = Path.Combine(newAlbum, "track-renamed.flac");
             File.Move(track.Path, renamed);
-            var applied = store.ApplyVideoRenames([new(Path.Combine(newAlbum, "track.flac"), renamed)], [mediaRoot], default);
+            var applied = store.ApplyMoves(Store.VerifyMoves([new(Path.Combine(newAlbum, "track.flac"), renamed)], [mediaRoot], default), default);
             check(applied.Count == 1 && track.Path == renamed && store.FindById(track.Id) == track, "watched song rename keeps the same record");
 
             var gone = new Media { Path = Path.Combine(mediaRoot, "deleted-song.flac"), Kind = "music", Title = "deleted" };

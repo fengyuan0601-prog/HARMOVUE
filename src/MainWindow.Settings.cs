@@ -5,42 +5,38 @@ namespace LocalMedia;
 
 public sealed partial class MainWindow
 {
-    static string ProductVersionLabel => typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "未知版本";
+    static string ProductVersionLabel => Application.ProductVersion.Split('+')[0];
     readonly List<(string Value, UiButton Button)> settingsThemeChoices = [];
     GlassCanvas? settingsPanel; int settingsScrollY;
 
+    string settingsGroup = "常规";
     void BuildSettingsPage()
     {
-        var panel = new GlassCanvas { Dock = DockStyle.Fill, AutoScroll = true };
-        settingsPanel = panel; int restoreScroll = settingsScrollY; bool firstArrange = true;
-        var blocks = new List<Control>();
-        void Section(string title)
+        PageTabs(ref settingsTabs, "设置分类", ["常规", "媒体库", "播放", "数据", "关于"], settingsGroup, name =>
         {
-            var heading = Caption(title, 14); heading.AutoEllipsis = false;
-            blocks.Add(heading); panel.Controls.Add(heading);
-        }
-        Label Row(string title, string description, Control? action = null, int width = 120, bool showDetail = false)
+            if (settingsGroup == name) return;
+            settingsGroup = name;
+            settingsPanel = null;
+            Render();
+        });
+        var panel = new GlassCanvas { Dock = DockStyle.Fill, AutoScroll = true, AccessibleName = settingsGroup + "设置", Font = BaseFont };
+        settingsPanel = panel;
+        int restoreScroll = settingsScrollY;
+        var rows = new List<SettingsRow>();
+        SettingsRow Row(string title, string description, Control action, int width = 120)
         {
-            var heading = Caption(title, 10.5f);
-            var detail = Caption(showDetail ? description : "", 9, UiTheme.Muted);
-            var row = new SettingsRow(heading, detail, action, width);
-            void Explain(Control control)
-            {
-                control.AccessibleDescription = description;
-                tips.SetToolTip(control, description);
-                foreach (Control child in control.Controls) Explain(child);
-            }
-            if (description.Length > 0 && !showDetail) Explain(row);
-            blocks.Add(row); panel.Controls.Add(row);
-            return detail;
+            var row = new SettingsRow(title, description, action, width, OwnedFont(10.5f), OwnedFont(9));
+            rows.Add(row);
+            panel.Controls.Add(row);
+            return row;
         }
         UiButton Action(string title, Action action, int width = 120) => (UiButton)Button(title, action, width, 36);
         static UiButton Named(UiButton button, string name) { button.AccessibleName = name; return button; }
-        void Toggle(string title, string description, bool value, Action<bool> set, bool showDetail = false)
+        void Toggle(string title, string description, bool value, Action<bool> set)
         {
             var toggle = new SettingsToggle { Checked = value, AccessibleName = title };
             toggle.CheckedChanged += (_, _) => Try(() => { set(toggle.Checked); store.SaveState(); UpdatePlayerChrome(); });
-            Row(title, description, toggle, 52, showDetail);
+            Row(title, description, toggle, 52);
         }
         SettingsActionGroup ActionsFor(params (string Title, Action Action, int Width)[] entries)
         {
@@ -49,125 +45,150 @@ public sealed partial class MainWindow
             return group;
         }
 
-        Section("外观");
         settingsThemeChoices.Clear();
-        var themeActions = new SettingsActionGroup();
-        foreach (var (value, label) in new[] { ("dark", "深色"), ("light", "浅色") })
+        if (settingsGroup == "常规")
         {
-            var theme = Action(label, () => SetAppearance(value), 76);
-            theme.Style = UiButtonStyle.Tab; theme.Selected = (store.State.Theme == "light" ? "light" : "dark") == value;
-            theme.AccessibleName = label + "主题";
-            settingsThemeChoices.Add((value, theme));
-            themeActions.Add(theme, 76);
+            var themeActions = new SettingsActionGroup();
+            foreach (var (value, label) in new[] { ("dark", "深色"), ("light", "浅色") })
+            {
+                var theme = Action(label, () => SetAppearance(value), 76);
+                theme.Style = UiButtonStyle.Tab; theme.Selected = (store.State.Theme == "light" ? "light" : "dark") == value;
+                theme.AccessibleName = label + "主题";
+                settingsThemeChoices.Add((value, theme));
+                themeActions.Add(theme, 76);
+            }
+            Row("主题", "切换后立即生效，正在播放的内容会继续。", themeActions, 160);
+            Toggle("桌面歌词", "锁定后可从任务栏托盘解锁或关闭。", store.State.DesktopLyrics, SetDesktopLyrics);
+            Toggle("关闭后继续播放", "开启后，关闭主窗口会让映和留在系统托盘。", store.State.CloseToTray, value => store.State.CloseToTray = value);
+            Row("键盘快捷键", "仅在播放器窗口内生效。", Action("编辑快捷键", EditShortcuts));
         }
-        Row("主题", "", themeActions, 160);
-        Toggle("桌面歌词", "锁定后可从任务栏托盘解锁或关闭。", store.State.DesktopLyrics, SetDesktopLyrics);
-
-        Section("媒体库");
-        Row("媒体目录", "只读取影音文件；暂停或移除目录不会删除原文件。", Action("添加目录", AddRoot));
-        foreach (var root in store.State.Roots.ToArray())
+        else if (settingsGroup == "媒体库")
         {
-            var actions = ActionsFor((root.Paused ? "启用" : "暂停", () => { root.Paused = !root.Paused; store.SaveState(); UpdateWatchers(); Render(); }, 64),
-                ("重新关联", () => { using var folder = new FolderBrowserDialog { Description = "选择这个媒体目录的新位置" }; if (folder.ShowDialog(this) == DialogResult.OK) RelinkRoot(root, folder.SelectedPath); }, 92),
-                ("移除", () => RemoveRoot(root), 64));
-            var rootStatus = Row(root.Path, root.Paused ? "已暂停" : "", actions, 236, showDetail: true);
-            if (!root.Paused) RefreshRootAvailability(root.Path, rootStatus);
+            Row("媒体目录", "映和只读取媒体文件。暂停或移除目录会保留原件。", Action("添加目录", AddRoot));
+            foreach (var root in store.State.Roots.ToArray())
+            {
+                var actions = ActionsFor((root.Paused ? "启用" : "暂停", () => ToggleRoot(root), 64),
+                    ("重新关联", () => { using var folder = new FolderBrowserDialog { Description = "选择这个媒体目录的新位置" }; if (folder.ShowDialog(this) == DialogResult.OK) RelinkRoot(root, folder.SelectedPath); }, 92),
+                    ("移除", () => RemoveRoot(root), 64));
+                var rootStatus = Row(root.Path, root.Paused ? "已暂停" : "正在检查…", actions, 236);
+                if (!root.Paused) RefreshRootAvailability(root.Path, rootStatus);
+            }
+            Row("重新扫描", "检查新增、变更和已缺失的视频。", ActionsFor(("开始扫描", () => { _ = ScanAll(); }, 108), ("取消扫描", CancelScans, 108)), 224);
+            Row("缺失视频", "为已移动的影片恢复收藏和观看进度。", Action("重新关联", RecoverMissingVideo));
+            Row("失效记录", "移除文件已确认不存在的记录。离线磁盘上的记录会保留，媒体文件不受影响。", Action("检查并清理", CleanStaleRecords));
+            Toggle("在线补封面", "向外部服务发送专辑名、歌手或符合条件的片名。", store.State.ArtworkEnabled, value =>
+            {
+                store.State.OnlineArtworkConsent = value;
+                store.State.OnlineArtwork = value;
+                artwork.SetEnabled(value);
+                if (value) RefreshArtwork();
+            });
+            Toggle("自动检查目录", "每 10 分钟检查未实时监听的目录。", store.State.PeriodicScan, value => store.State.PeriodicScan = value);
+            Toggle("实时监听变化", "文件变化时更新播放器记录。", store.State.WatchFolders, value => { store.State.WatchFolders = value; UpdateWatchers(); });
         }
-        Row("重新扫描", "检查新增、变更和已缺失的视频。", ActionsFor(("开始扫描", () => { _ = ScanAll(); }, 108), ("取消扫描", CancelScans, 108)), 224);
-        Row("缺失视频", "为已移动的影片恢复收藏和观看进度。", Action("重新关联", RecoverMissingVideo));
-        Row("失效记录", "移除文件已确认不存在的记录。离线磁盘上的记录会保留，媒体文件不受影响。", Action("检查并清理", CleanStaleRecords));
-        Toggle("在线补封面", "向外部服务发送专辑名、歌手或符合条件的片名。", store.State.ArtworkEnabled, value =>
+        else if (settingsGroup == "播放")
         {
-            store.State.OnlineArtworkConsent = value;
-            store.State.OnlineArtwork = value;
-            artwork.SetEnabled(value);
-            if (value) RefreshArtwork();
-        }, showDetail: true);
-        Toggle("自动检查目录", "每 10 分钟检查未实时监听的目录。", store.State.PeriodicScan, value => store.State.PeriodicScan = value);
-        Toggle("实时监听变化", "文件变化时更新播放器记录。", store.State.WatchFolders, value => { store.State.WatchFolders = value; UpdateWatchers(); });
-
-        Section("播放");
-        Row("默认播放器", "在 Windows 设置中把音乐和视频文件交给 HARMOVUE 打开，资源管理器会分别显示 HARMOVUE 的音乐和视频图标。",
-            Named(Action("设为默认", OpenDefaultAppsSettings, 108), "在 Windows 设置中把 HARMOVUE 设为默认播放器"), 108, showDetail: true);
-        Toggle("视频连续播放", "当前视频结束后播放队列中的下一项。", store.State.AutoNext, value => { store.State.AutoNext = value; player.ApplyEndPolicy(); });
-        Toggle("随机播放", "上一首仍返回实际听过的歌曲。", store.State.Shuffle, value => store.State.Shuffle = value);
-        string RepeatName() => store.State.Repeat switch { "all" => "列表循环", "one" => "单曲循环", _ => "关闭" };
-        UiButton? repeat = null;
-        repeat = Action(RepeatName(), () =>
-        {
-            string? value = Choose("循环播放", [new Choice("off", "关闭循环"), new Choice("all", "列表循环"), new Choice("one", "单曲循环")], store.State.Repeat);
-            if (value == null) return;
-            store.State.Repeat = value; player.ApplyRepeatPolicy(); store.SaveState();
-            repeat!.Text = RepeatName(); UpdatePlayerChrome();
-        });
-        Row("循环模式", "应用于当前播放队列。", repeat);
-        Row("音频输出", "切换输出设备后暂停，点击播放继续。", Action("选择设备", ChooseDevice));
-        Row("字幕与音轨语言", "按填写顺序优先匹配；留空时由播放内核自动选择。", Action("编辑语言", EditLanguagePreferences));
-
-        Section("操作");
-        Toggle("关闭后继续播放", "关闭主窗口后留在托盘；默认关闭窗口即退出。", store.State.CloseToTray, value => store.State.CloseToTray = value);
-        Row("键盘快捷键", "仅在播放器窗口内生效。", Action("编辑快捷键", EditShortcuts));
-
-        Section("数据");
-        Toggle("记录播放历史", "关闭后停止记录，已有历史会保留。", store.State.RecordHistory, value => store.State.RecordHistory = value);
-        Row("备份与恢复", "保存媒体库、歌单、收藏、进度和设置；不包含媒体原文件。", ActionsFor(("导出备份", ExportSettingsBackup, 108), ("恢复备份", RestoreSettingsBackup, 108)), 224);
-        Row("播放记录", "仅清除播放器记录，不改变文件、歌单或收藏。", ActionsFor(("清除历史", ClearPlayHistory, 108), ("清除进度", ClearResumeProgress, 108)), 224);
-        Row("清空播放记录", "清空两个播放队列、继续听/继续看和播放历史；媒体库、歌单、收藏和观看进度保留。", Named(Action("清空…", ClearAllSessions, 120), "清空播放记录"), showDetail: true);
-        Row("清空资料库", "移除全部记录、歌单、收藏、进度和媒体目录，回到首次使用状态；会先自动备份，媒体文件不受影响。", Named(Action("清空…", ResetWholeLibrary, 120), "清空资料库"), showDetail: true);
-        string cache = Path.Combine(store.DirectoryPath, "cache");
-        Label? cacheDetail = null;
-        async void RefreshCacheSize()
-        {
-            try { long size = await MediaCache.GetSizeAsync(cache); if (!panel.IsDisposed && cacheDetail is { IsDisposed: false }) cacheDetail.Text = $"{size / 1048576d:0.0} / {MediaCache.MaximumBytes / 1048576} MiB"; }
-            catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (cacheDetail is { IsDisposed: false }) cacheDetail.Text = "暂时无法读取"; }
+            Row("默认播放器", "在 Windows 设置中把音乐和视频文件交给 HARMOVUE 打开，资源管理器会分别显示 HARMOVUE 的音乐和视频图标。",
+                Named(Action("设为默认", OpenDefaultAppsSettings, 108), "在 Windows 设置中把 HARMOVUE 设为默认播放器"), 108);
+            Toggle("视频连续播放", "当前视频结束后播放队列中的下一项。", store.State.AutoNext, value => { store.State.AutoNext = value; player.ApplyEndPolicy(); });
+            Toggle("随机播放", "上一首仍返回实际听过的歌曲。", store.State.Shuffle, value => store.State.Shuffle = value);
+            string RepeatName() => store.State.Repeat switch { "all" => "列表循环", "one" => "单曲循环", _ => "关闭" };
+            UiButton? repeat = null;
+            repeat = Action(RepeatName(), () =>
+            {
+                string? value = Choose("循环播放", [new Choice("off", "关闭循环"), new Choice("all", "列表循环"), new Choice("one", "单曲循环")], store.State.Repeat);
+                if (value == null) return;
+                store.State.Repeat = value; player.ApplyRepeatPolicy(); store.SaveState();
+                repeat!.Text = RepeatName(); UpdatePlayerChrome();
+            });
+            Row("循环模式", "应用于当前播放队列。", repeat);
+            Row("音频输出", "切换输出设备后暂停，点击播放继续。", Action("选择设备", ChooseDevice));
+            Row("字幕与音轨语言", "按顺序优先匹配。留空时由播放内核自动选择。", Action("编辑语言", EditLanguagePreferences));
         }
-        async void ClearCache()
+        else if (settingsGroup == "数据")
         {
-            try { await MediaCache.ClearAsync(cache); if (!panel.IsDisposed) { RefreshCacheSize(); status.Text = "缓存已清理；正在使用的字幕会保留。"; } }
-            catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!IsDisposed) status.Text = "缓存暂时无法清理。"; }
+            Toggle("记录播放历史", "关闭后停止记录，已有历史会保留。", store.State.RecordHistory, value => store.State.RecordHistory = value);
+            Row("备份与恢复", "备份媒体库、歌单、收藏、进度和设置，媒体原文件另行保管。", ActionsFor(("导出备份", ExportSettingsBackup, 108), ("恢复备份", RestoreSettingsBackup, 108)), 224);
+            Row("播放记录", "仅清除播放器记录，不改变文件、歌单或收藏。", ActionsFor(("清除历史", ClearPlayHistory, 108), ("清除进度", ClearResumeProgress, 108)), 224);
+            Row("清空播放记录", "清空两个队列、续播列表和历史。保留媒体库、歌单、收藏和进度。", Named(Action("清空…", ClearAllSessions, 120), "清空播放记录"));
+            Row("清空资料库", "自动备份后移除所有记录、歌单、收藏、进度和媒体目录。保留媒体原件。", Named(Action("清空…", ResetWholeLibrary, 120), "清空资料库"));
+            string cache = Path.Combine(store.DirectoryPath, "cache");
+            SettingsRow? cacheDetail = null;
+            async void RefreshCacheSize()
+            {
+                try { long size = await MediaCache.GetSizeAsync(cache); if (!panel.IsDisposed && cacheDetail is { IsDisposed: false }) cacheDetail.SetDetail($"{size / 1048576d:0.0} / {MediaCache.MaximumBytes / 1048576} MiB"); }
+                catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (cacheDetail is { IsDisposed: false }) cacheDetail.SetDetail("暂时无法读取"); }
+            }
+            async void ClearCache()
+            {
+                try { await MediaCache.ClearAsync(cache); if (!panel.IsDisposed) { RefreshCacheSize(); status.Text = "缓存已清理；正在使用的字幕会保留。"; } }
+                catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!IsDisposed) status.Text = "缓存暂时无法清理。"; }
+            }
+            cacheDetail = Row("缓存", "正在计算…", Action("清理缓存", ClearCache));
+            RefreshCacheSize();
+            Row("数据位置", store.DirectoryPath, Named(Action("打开文件夹", () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + store.DirectoryPath + "\"") { UseShellExecute = false }), 120), "打开数据文件夹"));
         }
-        cacheDetail = Row("缓存", "正在计算…", Action("清理缓存", ClearCache), showDetail: true);
-        RefreshCacheSize();
-        Row("数据位置", store.DirectoryPath, Named(Action("打开文件夹", () => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + store.DirectoryPath + "\"") { UseShellExecute = false }), 120), "打开数据文件夹"), showDetail: true);
-
-        Section("关于");
-        Row("HARMOVUE", $"版本 {ProductVersionLabel}", Action("关于", AboutBrand), showDetail: true);
-        Toggle("检查新版本", "开启后每天最多一次，通过 HTTPS 从 GitHub 读取最新版本号；只发送 HARMOVUE/版本号 作为 User-Agent，不发送媒体库或个人信息。默认关闭。", store.State.CheckUpdates,
-            value => { store.State.CheckUpdates = value; if (value && IsHandleCreated) BeginInvoke(() => CheckForUpdate(force: true)); }, showDetail: true);
+        else if (settingsGroup == "关于")
+        {
+            Row("HARMOVUE", $"版本 {ProductVersionLabel} · IDEORIN", Action("版本信息", AboutBrand));
+            Toggle("检查新版本", "默认关闭。开启后每天最多通过 HTTPS 查询一次 GitHub。仅发送应用名称和版本号，不上传媒体库或个人资料。", store.State.CheckUpdates,
+                value => { store.State.CheckUpdates = value; if (value && IsHandleCreated) BeginInvoke(() => CheckForUpdate(force: true)); });
+        }
 
         bool arranging = false;
+        int lastWidth = -1;
+        float lastScale = 0;
         void Arrange()
         {
             if (arranging || panel.IsDisposed || dpiReady && !dpiScaled.Contains(panel)) return;
-            arranging = true; Point scroll = panel.AutoScrollPosition; panel.SuspendLayout();
+            float scale = dpiReady ? dpiFactor : 1;
+            if (panel.Width == lastWidth && lastScale == scale || !IsHandleCreated) return;
+            lastWidth = panel.Width; lastScale = scale;
+            int yScroll = -panel.AutoScrollPosition.Y;
+            arranging = true;
+            panel.SuspendLayout();
             try
             {
                 panel.AutoScroll = false; panel.AutoScrollMinSize = Size.Empty;
-                float scale = dpiReady ? dpiFactor : 1; int P(float value) => (int)(value * scale);
+                int P(float value) => (int)(value * scale);
                 int width = Math.Max(P(220), Math.Min(P(960), panel.ClientSize.Width - P(24)));
-                int y = 0;
-                foreach (var block in blocks)
+                using var graphics = CreateGraphics();
+                int y = P(4);
+                foreach (var row in rows)
                 {
-                    int height = block is SettingsRow row ? row.Arrange(width, scale) : P(56);
-                    block.SetBounds(0, y, width, height);
-                    if (block is Label label) label.Padding = new Padding(0, P(22), 0, 0);
+                    int height = row.Arrange(graphics, width, scale);
+                    row.SetBounds(0, y, width, height);
                     y += height;
                 }
                 panel.AutoScrollMinSize = new Size(0, y + P(24));
             }
-            finally { panel.ResumeLayout(); panel.AutoScroll = true; panel.AutoScrollPosition = new Point(-scroll.X, firstArrange ? restoreScroll : -scroll.Y); firstArrange = false; arranging = false; }
+            finally
+            {
+                panel.ResumeLayout(); panel.AutoScroll = true;
+                if (yScroll > 0) panel.AutoScrollPosition = new Point(0, yScroll);
+                arranging = false;
+            }
         }
-        panel.Resize += (_, _) => Arrange(); content.Controls.Add(panel); panel.BringToFront();
-        if (IsHandleCreated) BeginInvoke((Action)Arrange);
+        if (dpiReady)
+        {
+            panel.Scale(new SizeF(dpiFactor, dpiFactor));
+            MarkScaled(panel);
+        }
+        panel.Width = content.DisplayRectangle.Width;
+        Arrange();
+        panel.Resize += (_, _) => Arrange();
+        content.Controls.Add(panel); panel.BringToFront();
+        if (restoreScroll > 0 && IsHandleCreated)
+            BeginInvoke(() => { if (!panel.IsDisposed) panel.AutoScrollPosition = new Point(0, restoreScroll); });
     }
 
-    async void RefreshRootAvailability(string path, Label target)
+    async void RefreshRootAvailability(string path, SettingsRow target)
     {
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(coverLifetime.Token);
         cancel.CancelAfter(TimeSpan.FromSeconds(6));
-        try { bool online = await BackgroundPaths.DirectoryExistsAsync(path, cancel.Token); if (!target.IsDisposed && !cancel.IsCancellationRequested) target.Text = online ? "" : "离线"; }
-        catch (OperationCanceledException) { if (!target.IsDisposed) target.Text = "暂时无法检查"; }
-        catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!target.IsDisposed) target.Text = "暂时无法检查"; }
+        try { bool online = await BackgroundPaths.DirectoryExistsAsync(path, cancel.Token); if (!target.IsDisposed && !cancel.IsCancellationRequested) target.SetDetail(online ? "可用" : "离线"); }
+        catch (OperationCanceledException) { if (!target.IsDisposed) target.SetDetail("暂时无法检查"); }
+        catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); if (!target.IsDisposed) target.SetDetail("暂时无法检查"); }
     }
     // Destructive confirmations default to Cancel: Enter or Esc never
     // removes data, only an explicit click or Tab to the action does.
@@ -199,9 +220,28 @@ public sealed partial class MainWindow
         if (await RunLibraryOperation("重新关联媒体目录", () => Task.Run(() => store.Relink(from, target)), "媒体目录已重新关联。") && !shuttingDown)
         { UpdateWatchers(); RefreshCurrentPage(); RequestVideoFileCheck(force: true); }
     }
+    void ToggleRoot(Root root)
+    {
+        CancelScans();
+        root.Paused = !root.Paused;
+        try { store.SaveState(); }
+        catch { root.Paused = !root.Paused; throw; }
+        UpdateWatchers(); Render();
+        if (!root.Paused) _ = ResumeRoot();
+
+        async Task ResumeRoot()
+        {
+            int generation = scanGeneration;
+            if (scanCompletion != null) await scanCompletion;
+            if (generation == scanGeneration && !root.Paused && store.State.Roots.Contains(root))
+                await ScanRoot(root.Path, root);
+        }
+    }
+
     void RemoveRoot(Root root)
     {
         if (!ConfirmDestructive("移除媒体目录", $"不再扫描和监听“{root.Path}”？\n\n目录中的文件不会被删除，已有记录、收藏和歌单也会保留。", "移除")) return;
+        CancelScans();
         store.State.Roots.Remove(root); store.SaveState(); UpdateWatchers(); Render();
     }
 
@@ -261,10 +301,11 @@ public sealed partial class MainWindow
             restoreWork = work;
             int skippedReferences = await work;
             if (shuttingDown) return;
+            ResetBrowser(); RefreshQueue();
             player.ApplySettings(); artwork.SetEnabled(store.State.ArtworkEnabled); volume.Value = Math.Clamp(store.State.Volume, 0, 100); UpdateWatchers(); ApplyAppearance();
             string snapshot = store.LastRestoreSnapshot is { } saved ? $"恢复前的数据已保存为 {Path.GetFileName(saved)}（数据位置文件夹内）。" : "";
             status.Text = (skippedReferences == 0 ? "恢复完成。" : $"恢复完成，已跳过 {skippedReferences} 条媒体类型不符的歌单或队列引用。") + snapshot;
-            if (RestoreHeldNetworkLocations > 0) status.Text += $"有 {RestoreHeldNetworkLocations} 个网络共享上的媒体目录已暂停，确认可访问后请在 设置 › 媒体目录 中点“启用”。";
+            if (RestoreHeldNetworkLocations > 0) status.Text += $"已暂停 {RestoreHeldNetworkLocations} 项网络目录、媒体或附件。确认位置后，可在设置的媒体库页面启用或添加相应目录。";
             messageUntil = DateTime.Now.AddSeconds(15);
             ShowQuarantineNotice();
         }

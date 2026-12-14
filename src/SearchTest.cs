@@ -56,6 +56,48 @@ internal static class SearchTest
         var second = index.FindAsync(large, "csgq9876", default).GetAwaiter().GetResult();
         long warm = watch.ElapsedMilliseconds;
         Check(first.SetEquals(["9876"]) && second.SetEquals(["9876"]), "10000 synthetic metadata records return exact full-pinyin/initial matches");
+        HashSet<string> Query(SearchDocument[] snapshot, string term) => index.FindAsync(snapshot, term, default).GetAwaiter().GetResult();
+        var mixed = large.Append(new SearchDocument("studio", "重庆森林\nBeyoncé\nＡ＆Ｂ", "场记-甲.webm")).ToArray();
+        Check(Query(mixed, "重庆 .webm").SetEquals(["studio"]) && Query(mixed, "chongqing BEYONCE").SetEquals(["studio"])
+            && Query(mixed, "cQsl Ａ＆Ｂ").SetEquals(["studio"]) && Query(mixed, "ＣＨＯＮＧＱＩＮＧ").SetEquals(["studio"]),
+            "indexed mixed-script, category and filename terms remain exact across literal and pinyin passes");
+        Check(Query(mixed, "测试歌曲").Count == large.Length && Query(mixed, "kq-no-such-entry").Count == 0
+            && Query(mixed, "nglinbe").Count == 0, "common terms and rejected candidates still check field boundaries");
+        var changed = mixed.ToArray();
+        changed[^1] = mixed[^1] with { FileName = "花絮-乙.mkv" };
+        Check(Query(changed, "花絮-乙.mkv").SetEquals(["studio"]) && Query(changed, "场记-甲.webm").Count == 0,
+            "a new snapshot with a renamed file invalidates even when its text is unchanged");
+        using (var stopped = new CancellationTokenSource())
+        {
+            stopped.Cancel();
+            try { index.FindAsync(changed, "测试", stopped.Token).GetAwaiter().GetResult(); Check(false, "pre-cancelled warm query"); }
+            catch (OperationCanceledException) { Check(Query(changed, "cqsl").SetEquals(["studio"]), "cancellation cannot poison the next warm result"); }
+        }
+        var blocks = Enumerable.Range(0, 17099).Select(i => new SearchDocument(i.ToString(), $"叶子{i:00000}", $"镜头{i:00000}.mp4")).ToArray();
+        Check(Query(blocks, "叶子17098").SetEquals(["17098"]) && Query(blocks, "镜头17098.mp4").SetEquals(["17098"]),
+            "partial final block includes literal and filename matches");
+        var stress = Enumerable.Range(0, 12).Select(i => Task.Run(async () =>
+        {
+            var snapshot = i % 2 == 0 ? mixed : blocks;
+            return i % 2 == 0 ? (await index.FindAsync(snapshot, "重庆 BEYONCE", default)).SetEquals(["studio"])
+                : (await index.FindAsync(snapshot, "yz17098", default)).SetEquals(["17098"]);
+        })).ToArray();
+        Check(Task.WhenAll(stress).GetAwaiter().GetResult().All(ok => ok), "overlapping queries cannot publish an index from a superseded snapshot");
+        var malformed = new[] { new SearchDocument("bad", "损坏\ud800元数据"), new SearchDocument("ok", "夜曲") };
+        Check(Query(malformed, "夜曲").SetEquals(["ok"]) && Query(malformed, "yequ").SetEquals(["ok"]),
+            "invalid UTF-16 in an unrelated tag does not suppress the other records");
+        using (var store = new Store(Path.Combine(data, "search-catalog")))
+        {
+            var items = Enumerable.Range(0, 72).Select(i => new Media { Path = Path.Combine(data, i + ".mkv"),
+                Title = "同名", Kind = "video", VideoFileMissing = i == 23 }).ToArray();
+            store.Upsert(items);
+            foreach (int count in new[] { 0, 4, items.Length })
+            {
+                var ids = items.Reverse().Take(count).Select(m => m.Id).Append("does-not-exist").ToHashSet();
+                Check(store.BrowsableMedia(ids).SequenceEqual(items.Where(m => m.InLibrary && ids.Contains(m.Id))),
+                    $"resolving {count} matching IDs preserves stable equal-key order and hides missing records");
+            }
+        }
         File.WriteAllText(Path.Combine(data, "search-performance.json"), JsonSerializer.Serialize(new { Records = large.Length, InitialThreeRecordQueryMilliseconds = initialMilliseconds, ColdIndexMilliseconds = cold, WarmIndexMilliseconds = warm, DictionaryAlreadyLoadedForLargeCase = true, Meaning = "Actual backend metadata search; not GUI responsiveness or disk scanning evidence." }));
         log.Add("Not a GUI or playback test; aliases stay in memory and never rewrite media tags or database records.");
         File.WriteAllLines(Path.Combine(data, "search-test.txt"), log);

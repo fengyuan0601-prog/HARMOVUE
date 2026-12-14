@@ -106,7 +106,7 @@ static class SelfTest
             writer.Write(n * 4);
             for (int i = 0; i < n; i++)
             {
-                short s = (short)(Math.Sin(2 * Math.PI * 440 * i / 44100) * 4000);
+                short s = (short)(Math.Sin(2 * Math.PI * (i < n / 2 ? 311 : 587) * i / 44100) * 4000);
                 writer.Write(s);
                 writer.Write(s);
             }
@@ -223,7 +223,8 @@ static class SelfTest
                     break;
                 Thread.Sleep(20);
             }
-            Assert(loaded == 2 && player.Current?.Id == cueTracks[1].Id && player.Error.Length == 0, "production Playback opened both guarded CUE occurrences");
+            Assert(loaded == 2 && player.Current?.Id == cueTracks[1].Id && player.Error.Length == 0,
+                $"production Playback opened both guarded CUE occurrences once (loaded {loaded}, index {player.Session.Index}, error '{player.Error}')");
         }
         byte[] cueRender = File.ReadAllBytes(cueOutput);
         int dataOffset = -1, dataLength = 0;
