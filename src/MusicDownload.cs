@@ -95,7 +95,8 @@ internal static class MusicDownload
     {
         var buffer = new byte[65536];
         // Source-provided checksums detect damaged transfers, not authorship.
-        using var checksum = IncrementalHash.CreateHash(audio.Digest.Length == 40 ? HashAlgorithmName.SHA1 : HashAlgorithmName.MD5);
+        using var checksum = audio.Digest.Length == 0 ? null :
+            IncrementalHash.CreateHash(audio.Digest.Length == 40 ? HashAlgorithmName.SHA1 : HashAlgorithmName.MD5);
         var elapsed = Stopwatch.StartNew();
         var speed = new MusicDockDownload.Rate();
         long last = -1000;
@@ -104,15 +105,15 @@ internal static class MusicDownload
             int count = await audio.ReadAsync(buffer, token).ConfigureAwait(false);
             if (count == 0) break;
             await output.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
-            checksum.AppendData(buffer, 0, count);
+            checksum?.AppendData(buffer, 0, count);
             if (elapsed.ElapsedMilliseconds - last >= 140)
             {
                 last = elapsed.ElapsedMilliseconds;
                 progress?.Report(new(audio.Position, audio.Length, speed.Update(last, audio.Position)));
             }
         }
-        if (audio.Length > 0 && audio.Length != audio.Position ||
-            !Convert.ToHexString(checksum.GetHashAndReset()).Equals(audio.Digest, StringComparison.OrdinalIgnoreCase))
+        if (audio.Length <= 0 || audio.Length != audio.Position ||
+            checksum != null && !Convert.ToHexString(checksum.GetHashAndReset()).Equals(audio.Digest, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("音频完整性校验失败，请重试。");
     }
 }
@@ -124,13 +125,38 @@ internal sealed record MusicOrigin(string Source, string Page, string License, s
     {
         if (Key is not { Length: > 0 and <= 256 } || Page is not { Length: > 0 and <= 1500 } ||
             Author is not { Length: <= 2048 } || Title is not { Length: > 0 and <= 200 } ||
-            Collection is not { Length: <= 200 } || string.IsNullOrEmpty(License) || LicenseUrl is not { Length: > 0 and <= 256 } ||
-            License != OnlineMusic.ReadLicense(LicenseUrl) || !OnlineMusic.PermittedCredit(License, Author)) return false;
+            Collection is not { Length: <= 200 } || string.IsNullOrEmpty(License) || LicenseUrl is not { Length: <= 256 }) return false;
+        if (Key.StartsWith("Audius:", StringComparison.Ordinal))
+            return Source == OnlineMusic.Name(MusicSource.Audius) && License == OnlineMusic.ArtistDownload && LicenseUrl == ""
+                && !string.IsNullOrWhiteSpace(Author) && OnlineMusic.AudiusId(Key[7..])
+                && Regex.IsMatch(Page, @"\Ahttps://audius\.co/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_%-][a-zA-Z0-9_.%~-]*\z", RegexOptions.NonBacktracking);
+        if (License != OnlineMusic.ReadLicense(LicenseUrl) || !OnlineMusic.PermittedCredit(License, Author)) return false;
+        if (Key.StartsWith("Incompetech:", StringComparison.Ordinal))
+            return Source == OnlineMusic.Name(MusicSource.Incompetech) && Author == "Kevin MacLeod" && License == "CC BY 4.0"
+                && Regex.IsMatch(Key, @"\AIncompetech:[A-Z]{2}[A-Z0-9]{3}[0-9]{7}\z", RegexOptions.NonBacktracking)
+                && Page == "https://incompetech.com/music/royalty-free/music.html?isrc=" + Key["Incompetech:".Length..];
+        if (Key.StartsWith("ScottBuckley:", StringComparison.Ordinal))
+            return Source == OnlineMusic.Name(MusicSource.ScottBuckley) && Author == "Scott Buckley" && License == "CC BY 4.0"
+                && Regex.IsMatch(Key, @"\AScottBuckley:[0-9]{1,20}\z", RegexOptions.NonBacktracking)
+                && Regex.IsMatch(Page, @"\Ahttps://www\.scottbuckley\.com\.au/library/[a-z0-9-]+/\z", RegexOptions.NonBacktracking);
+        if (Key.StartsWith("Jamendo:", StringComparison.Ordinal))
+            return Source == OnlineMusic.Name(MusicSource.Jamendo) && Key.Length is > 8 and <= 28 && Key[8..].All(char.IsAsciiDigit)
+                && Page == "https://www.jamendo.com/track/" + Key[8..];
+        if (Key.StartsWith("CcMixter:", StringComparison.Ordinal))
+        {
+            var parts = Key[9..].Split('/');
+            return Source == OnlineMusic.Name(MusicSource.CcMixter) && parts.Length == 2
+                && parts.All(s => s.Length is > 0 and <= 20 && s.All(char.IsAsciiDigit))
+                && Regex.IsMatch(Page, @"\Ahttps://ccmixter\.org/files/[a-zA-Z0-9_.-]+/[0-9]+\z", RegexOptions.NonBacktracking)
+                && Page.EndsWith("/" + parts[0], StringComparison.Ordinal);
+        }
         if (Key.StartsWith("Wikimedia:", StringComparison.Ordinal))
             return Source == OnlineMusic.Name(MusicSource.Wikimedia) && Key.Length > 10 && Key[10..].All(char.IsAsciiDigit)
                 && Page == "https://commons.wikimedia.org/?curid=" + Key[10..];
-        if (!Key.StartsWith("Archive:", StringComparison.Ordinal) || Source != OnlineMusic.Name(MusicSource.Archive)) return false;
-        var id = Key[8..].Split('/');
+        bool fma = Key.StartsWith("FreeMusicArchive:", StringComparison.Ordinal);
+        if (!fma && !Key.StartsWith("Archive:", StringComparison.Ordinal)
+            || Source != OnlineMusic.Name(fma ? MusicSource.FreeMusicArchive : MusicSource.Archive)) return false;
+        var id = Key[(Key.IndexOf(':') + 1)..].Split('/');
         return id.Length == 2 && id[1].Length == 32 && id[1].All(char.IsAsciiHexDigit) &&
             Regex.IsMatch(id[0], @"^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,149}$", RegexOptions.NonBacktracking)
             && Page == "https://archive.org/details/" + id[0];

@@ -1,74 +1,134 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 HARMOVUE contributors
 
-using System.Diagnostics;
-
 namespace LocalMedia;
 
 public sealed partial class MainWindow
 {
-    void ShowMusicRights()
+    SettingsDialog MusicDialog(string title, string hint, int width, int height)
     {
-        int P(int value) => (int)(value * dpiFactor);
-        using var dialog = new SettingsDialog("在线音乐 · 开源与版权",
-            "下载功能主要通过整合开源项目实现。音乐版权归相应权利人，请按来源许可使用。",
-            new Size(656, 580), dpiFactor, BaseFont, null);
+        var dialog = new SettingsDialog(title, hint, new Size(width, height), dpiFactor, BaseFont, null);
         dialog.Heading.BackColor = dialog.Hint.BackColor = dialog.Header.BackColor = UiTheme.Surface;
         dialog.Shown += (_, _) => dialog.Header.Invalidate(true);
-        var body = dialog.Body;
-        body.AutoScroll = true;
-        int width = P(580);
-        void Line(string value, int y, int height, bool heading = false)
+        dialog.Body.AutoScroll = true;
+        return dialog;
+    }
+
+    Label MusicLine(SettingsDialog dialog, string value, int x, int y, int w, int h, bool heading = false)
+    {
+        int P(int n) => (int)Math.Round(n * dpiFactor);
+        var text = new Label
         {
-            var text = new Label
+            Text = value, UseMnemonic = false, AutoEllipsis = true, BackColor = UiTheme.Surface,
+            ForeColor = heading ? UiTheme.Ink : UiTheme.Muted, AccessibleName = value,
+            Font = OwnedFont(heading ? 10.5f : 9.5f, heading ? FontStyle.Bold : FontStyle.Regular)
+        };
+        text.SetBounds(P(x), P(y), P(w), P(h));
+        dialog.Body.Controls.Add(text);
+        return text;
+    }
+
+    UiButton MusicButton(SettingsDialog dialog, string text, int x, int y, int w, Action action)
+    {
+        int P(int n) => (int)Math.Round(n * dpiFactor);
+        var button = (UiButton)Button(text, action);
+        button.Font = OwnedFont(9.5f);
+        button.AccessibleName = text;
+        button.SetBounds(P(x), P(y), P(w), P(36));
+        dialog.Body.Controls.Add(button);
+        return button;
+    }
+
+    void ShowMusicSources()
+    {
+        using var dialog = MusicDialog("音源详情", "选择一个音源查看歌曲，或同时搜索全部可用音源。", 664, 644);
+        MusicSource? selected = null;
+        void Select(MusicSource? source)
+        {
+            selected = source;
+            dialog.DialogResult = DialogResult.OK;
+        }
+        MusicLine(dialog, "原项目音源  ·  RuiC-MusicDock", 0, 0, 560, 28, true);
+        for (int i = 0; i < OnlineMusic.Sources.Length; i++)
+        {
+            var source = OnlineMusic.Sources[i];
+            int y = 32 + 40 * i + (i >= 5 ? 32 : 0);
+            if (i == 5) MusicLine(dialog, "补充曲库", 0, y - 30, 280, 27, true);
+            var button = MusicButton(dialog, OnlineMusic.Name(source), 0, y, 164, () => Select(source));
+            if (chosenSource == source) button.Style = UiButtonStyle.Primary;
+            string note = source switch
             {
-                Text = value, UseMnemonic = false, ForeColor = heading ? UiTheme.Ink : UiTheme.Muted,
-                Font = OwnedFont(heading ? 11f : 10f, heading ? FontStyle.Bold : FontStyle.Regular)
+                MusicSource.Wikimedia => "维基共享资源，开放许可与公有领域录音",
+                MusicSource.Audius => "试听公开曲目，仅下载作者开放的原文件",
+                MusicSource.CcMixter => "按作品许可保存混音或原创录音",
+                MusicSource.Jamendo => "通过 Openverse 搜索，按许可保存 MP3",
+                MusicSource.FreeMusicArchive => "互联网档案馆收录的 FMA 专区",
+                MusicSource.Archive => "带许可和校验值的 FLAC 录音",
+                MusicSource.Incompetech => "Kevin MacLeod 的公开配乐",
+                MusicSource.ScottBuckley => "Scott Buckley 的原创配乐",
+                _ => ""
             };
-            text.SetBounds(0, P(y), width, P(height));
-            body.Controls.Add(text);
+            if (results.TryGetValue(source, out var result))
+                note = result.Error ?? $"{result.Items.Count(t => t.CanPlay)} 首可播     {result.Items.Count(t => t.Download)} 首可下载";
+            MusicLine(dialog, note, 180, y + 8, 410, 26);
         }
-        void Link(string label, string url, int x, int y, int w)
+        MusicLine(dialog, "网易云音乐、酷我音乐、5sing 尚未接入，需取得平台授权。", 0, 399, 600, 40);
+        var all = MusicButton(dialog, "搜索全部音源", 0, 0, 156, () => Select(null));
+        dialog.Actions.Controls.Add(all);
+        all.Top = dialog.SaveButton.Top;
+        dialog.Shown += (_, _) => all.Top = dialog.SaveButton.Top;
+        if (dialog.ShowDialog(this) == DialogResult.OK) SelectMusicSource(selected);
+    }
+
+    void ShowMusicOrigin(MusicOrigin origin)
+    {
+        using var dialog = MusicDialog("来源与许可", origin.Title, 640, 506);
+        int y = 0;
+        foreach (var (label, value) in new (string, string)[]
         {
-            var button = (UiButton)Button(label, () => Try(() => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })));
-            button.Font = OwnedFont(9.5f);
-            button.SetBounds(P(x), P(y), P(w), P(38));
-            body.Controls.Add(button);
+            ("音源", origin.Source), ("作者与署名", origin.Author), ("专辑", origin.Collection),
+            ("使用许可", origin.License), ("作品地址", origin.Page), ("许可地址", origin.LicenseUrl)
+        })
+        {
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            int height = Math.Max(32, (int)Math.Ceiling(TextRenderer.MeasureText(value, OwnedFont(9.5f),
+                new Size((int)(450 * dpiFactor), int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height / dpiFactor) + 14);
+            MusicLine(dialog, label, 0, y, 108, 30, true);
+            MusicLine(dialog, value, 112, y + 1, 452, height);
+            y += height;
         }
-        Line("开源项目整合", 0, 27, true);
-        Line("移植了 HRuiCcc 的 RuiC-MusicDock（MIT）下载测速、文件命名和片段识别逻辑。映和使用 libmpv 检查音轨，通过 SQLite 保存曲目来源与署名。", 32, 64);
-        Line("收听与隐私", 102, 27, true);
-        Line("主动搜索才会发送关键词。Audius 仅供在线播放，会话结束后清除缓存。官网搜索会在浏览器中打开所选平台。", 133, 53);
-        Link("Audius 接口条款", "https://audius.co/documents/ApiTerms.pdf", 0, 189, 166);
-        Link("Audius 隐私政策", "https://audius.co/legal/privacy-policy", 174, 189, 166);
-        Line("代码许可与来源", 245, 27, true);
-        Line("映和按 GPL-3.0-or-later 开源。歌曲菜单可查看许可并复制署名。", 277, 32);
-        Link("查看开源许可", Path.Combine(AppContext.BaseDirectory, "OPEN_SOURCE.html"), 0, 312, 150);
-        Link("映和源码仓库", "https://github.com/fengyuan0601-prog/HARMOVUE", 158, 312, 150);
-        Link("上游项目", "https://github.com/HRuiCcc/RuiC-MusicDock", 316, 312, 124);
+        if (origin.Source == OnlineMusic.Name(MusicSource.Audius))
+        {
+            MusicLine(dialog, "原文件的下载权限由作者设置，其他用途须另外确认。", 0, y + 4, 560, 42);
+            y += 48;
+        }
+        MusicButton(dialog, "复制来源与署名", 0, y + 12, 170, () => { CopyMusicCredit(origin); dialog.Close(); });
         dialog.ShowDialog(this);
     }
 
-    // Other platforms stay in the user's browser. Selecting a menu entry is
-    // the only action that sends the query there. No unofficial media APIs.
-    void ShowOfficialMusic()
+    void ShowMusicRights()
     {
-        string query = onlineQuery.Text.Trim();
-        if (query.Length == 0) { onlineQuery.Focus(); ShowNotice(OnlinePage, "先输入歌名或歌手，再选择官网。", NoticeLevel.Info); return; }
-        string q = Uri.EscapeDataString(query);
-        var menu = OnlineMenu();
-        void Site(string label, string url) => menu.Items.Add(label, null, (_, _) => Try(() => OpenMusicPage(url)));
-        menu.Items.Add(new ToolStripMenuItem("在浏览器中搜索“" + (query.Length <= 18 ? query : query[..18] + "…") + "”") { Enabled = false });
-        Site("网易云音乐", $"https://music.163.com/#/search/m/?s={q}&type=1");
-        Site("QQ 音乐", $"https://y.qq.com/n/ryqq/search?w={q}&t=song");
-        Site("酷狗音乐", $"https://www.kugou.com/yy/html/search.html#searchType=song&searchKeyWord={q}");
-        Site("Apple Music", $"https://music.apple.com/cn/search?term={q}");
-        Site("5sing", $"https://5ssearch.kugou.com/home/index?keyword={q}");
-        menu.Items.Add(new ToolStripSeparator());
-        Site("Jamendo", $"https://www.jamendo.com/search?q={q}");
-        Site("自由音乐档案", $"https://freemusicarchive.org/search?quicksearch={q}");
-        Site("ccMixter", $"https://dig.ccmixter.org/search?searchp={q}");
-        UiMenus.DisposeAfterClose(menu, this);
-        menu.Show(officialSearch, new Point(0, officialSearch.Height));
+        using var dialog = MusicDialog("在线音乐 · 开源与版权",
+            "下载功能主要通过整合开源项目实现。音乐版权归相应权利人，请按来源许可使用。", 664, 592);
+        void Copy(string label, string address, int x, int y, int width)
+        {
+            UiButton? button = null;
+            button = MusicButton(dialog, label, x, y, width, () => Try(() =>
+            {
+                Clipboard.SetText(address);
+                if (button != null) button.Text = "链接已复制";
+            }));
+        }
+        MusicLine(dialog, "开源项目整合", 0, 0, 600, 26, true);
+        MusicLine(dialog, "移植了 RuiC-MusicDock（MIT）的下载测速、文件命名与片段识别逻辑。映和使用 libmpv 播放和检查录音，按 GPL-3.0-or-later 开源。", 0, 30, 590, 56);
+        Copy("复制上游项目链接", "https://github.com/HRuiCcc/RuiC-MusicDock", 0, 88, 180);
+        Copy("复制映和源码链接", "https://github.com/fengyuan0601-prog/HARMOVUE", 192, 88, 180);
+        MusicLine(dialog, "试听与下载", 0, 148, 600, 26, true);
+        MusicLine(dialog, "搜索、试听和下载都在映和内完成。下载前重新核对来源。歌曲菜单中可查看和复制署名，Audius 只保存作者明确开放的原文件。", 0, 178, 590, 60);
+        MusicLine(dialog, "按需联网", 0, 252, 600, 26, true);
+        MusicLine(dialog, "提交后才会向所选曲库查询。试听数据和封面仅保留在本次会话中，已下载的录音和来源信息保存在本机。", 0, 282, 590, 58);
+        Copy("复制 Audius 条款链接", "https://audius.co/documents/ApiTerms.pdf", 0, 348, 208);
+        Copy("复制 Audius 隐私链接", "https://audius.co/legal/privacy-policy", 220, 348, 208);
+        dialog.ShowDialog(this);
     }
 }

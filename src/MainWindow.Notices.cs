@@ -26,7 +26,7 @@ public sealed partial class MainWindow
     void BuildNoticeBanner()
     {
         noticeHost = new GlassCanvas { Dock = DockStyle.Top, Height = 56, Visible = false, Padding = new Padding(32, 0, 32, 8) };
-        noticePlate = new SurfacePanel { Dock = DockStyle.Fill, Radius = 14, ShowBorder = true };
+        noticePlate = new SurfacePanel { Dock = DockStyle.Fill, Radius = 14, ShowBorder = true, SolidSurface = true };
         noticeText = new GlassLabel { AutoEllipsis = true, ForeColor = UiTheme.Ink, Font = OwnedFont(9.5f), TextAlign = ContentAlignment.MiddleLeft };
         noticeAction = new UiButton { Style = UiButtonStyle.Secondary, Font = OwnedFont(9), Visible = false };
         noticeAction.Click += (_, _) => { if (shownNotice?.Action is { } action) { var notice = shownNotice; Try(action); DismissNotice(notice.Key); } };

@@ -17,7 +17,7 @@ public sealed partial class MainWindow
     GlassCanvas? onlineHost;
     OnlineTrackGrid onlineGrid = null!;
     UiButton resultsTab = null!, availableTab = null!, downloadsTab = null!, sourcePicker = null!, listenAll = null!, folderPicker = null!;
-    UiButton onlineStatusAction = null!, musicRights = null!, officialSearch = null!;
+    UiButton onlineStatusAction = null!, musicRights = null!;
     Label onlineStatus = null!, onlinePrompt = null!, onlineHint = null!;
     readonly List<MusicSuggestion> suggestions = [];
     enum OnlineTab { Search, Downloadable, Downloads }
@@ -77,7 +77,7 @@ public sealed partial class MainWindow
             resultsTab = TabButton("搜歌曲", () => SetOnlineTab(OnlineTab.Search));
             availableTab = TabButton("可下载", () => SetOnlineTab(OnlineTab.Downloadable));
             downloadsTab = TabButton("下载管理", () => SetOnlineTab(OnlineTab.Downloads));
-            sourcePicker = (UiButton)Button("公开曲库", ChooseSource);
+            sourcePicker = (UiButton)Button("全部音源", ChooseSource);
             sourcePicker.Glyph = "\uE71C";
             listenAll = (UiButton)Button("播放全部", () => PlayOnline(null));
             listenAll.Glyph = UiTheme.Play;
@@ -85,16 +85,15 @@ public sealed partial class MainWindow
             folderPicker.Glyph = UiTheme.Folder;
             onlineStatus = Caption("", 9.5f, UiTheme.Muted);
             musicRights = (UiButton)Button("开源与版权", ShowMusicRights);
-            officialSearch = (UiButton)Button("去官网搜索", ShowOfficialMusic);
-            musicRights.Style = officialSearch.Style = UiButtonStyle.Quiet;
-            musicRights.Font = officialSearch.Font = OwnedFont(9.5f);
+            musicRights.Style = UiButtonStyle.Quiet;
+            musicRights.Font = OwnedFont(9.5f);
             onlineStatusAction = (UiButton)Button("音源详情", OnlineStatusClick);
             onlineStatusAction.Style = UiButtonStyle.Quiet;
             onlineStatusAction.Font = OwnedFont(9.5f);
             onlinePrompt = Caption("", 15f, bold: true);
             onlineHint = Caption("", 10f, UiTheme.Muted);
             onlineGrid = new OnlineTrackGrid { Execute = OnlineAction, Job = JobFor, AlbumCover = onlineCovers.Get };
-            host.Controls.AddRange([resultsTab, availableTab, downloadsTab, sourcePicker, listenAll, folderPicker, musicRights, officialSearch,
+            host.Controls.AddRange([resultsTab, availableTab, downloadsTab, sourcePicker, listenAll, folderPicker, musicRights,
                 onlineStatus, onlineStatusAction, onlinePrompt, onlineHint, onlineGrid]);
             foreach (string keyword in new[] { "二胡", "Jazz", "Piano", "古筝" })
             {
@@ -133,9 +132,7 @@ public sealed partial class MainWindow
             listenAll.Visible = !DownloadsOpen && onlineGrid.Items.Any(t => t.CanPlay) && listenAll.Left > downloadsTab.Right;
             onlineStatusAction.SetBounds(w - P(115), P(46), P(115), P(36));
             musicRights.SetBounds(w - P(235), P(46), P(118), P(36));
-            officialSearch.SetBounds(w - P(355), P(46), P(118), P(36));
-            officialSearch.Visible = !DownloadsOpen && w > P(625);
-            onlineStatus.SetBounds(P(8), P(46), Math.Max(1, (officialSearch.Visible ? officialSearch : musicRights).Left - P(10)), P(36));
+            onlineStatus.SetBounds(P(8), P(46), Math.Max(1, musicRights.Left - P(12)), P(36));
             onlineGrid.SetBounds(0, P(88), w, Math.Max(1, h - P(88)));
             int start = P(93);
             int spacing = P(12);
@@ -157,11 +154,12 @@ public sealed partial class MainWindow
         UpdateOnlineView(true);
     }
 
-    void ResetOnlineSearch()
+    void ResetOnlineSearch(bool keepInput = false)
     {
         lookup?.Cancel(); lookup = null;
         coverLookup?.Cancel();
-        submittedQuery = onlineQuery.Text = "";
+        submittedQuery = "";
+        if (!keepInput) onlineQuery.Clear();
         expectedSources = 0;
         results.Clear();
         SetOnlineTab(OnlineTab.Search);
@@ -228,6 +226,26 @@ public sealed partial class MainWindow
         return t.Album.Contains(query, cmp) ? 1 : 0;
     }
 
+    // Keep exact titles first. Then interleave good matches from different
+    // catalogues so the first page isn't occupied by a single provider.
+    internal static List<OnlineTrack> RankOnline(IEnumerable<MusicResults> results, string query, bool downloadsOnly)
+    {
+        return results.SelectMany(r => r.Items.Where(t => !downloadsOnly || t.Download)
+                .Select(t => (Track: t, Score: MatchQuality(t, query)))
+                .OrderByDescending(x => x.Score)
+                .ThenByDescending(x => x.Track.Duration >= 15)
+                .Select((x, index) => (x.Track, x.Score, Index: index)))
+            .OrderByDescending(x => x.Track.CanPlay)
+            .ThenByDescending(x => x.Score == 5)
+            .ThenByDescending(x => x.Score >= 3)
+            .ThenByDescending(x => x.Score > 0)
+            .ThenBy(x => x.Index)
+            .ThenByDescending(x => x.Score)
+            .ThenByDescending(x => x.Track.Duration >= 15)
+            .ThenBy(x => x.Track.Source)
+            .Select(x => x.Track).ToList();
+    }
+
     void UpdateOnlineView(bool reset = false)
     {
         if (page != OnlinePage || onlineHost == null || onlineHost.IsDisposed || shuttingDown) return;
@@ -239,26 +257,25 @@ public sealed partial class MainWindow
         downloadsTab.Text = active == 0 ? "下载管理" : $"下载管理 ({active})";
         sourcePicker.Visible = !DownloadsOpen;
         folderPicker.Visible = DownloadsOpen;
-        sourcePicker.Text = chosenSource is { } source ? OnlineMusic.Name(source) : "公开曲库";
+        sourcePicker.Text = chosenSource is { } source ? OnlineMusic.Name(source) : $"全部音源 · {OnlineMusic.Sources.Length}";
         sourcePicker.AccessibleName = "选择音源，当前为" + sourcePicker.Text;
+        var matches = results.Values.Where(r => chosenSource == null || r.Source == chosenSource).ToList();
         var tracks = DownloadsOpen
             ? downloads.Values.OrderByDescending(j => j.Active).ThenByDescending(j => j.Local == null)
                 .ThenByDescending(j => j.Local?.Added).Select(j => j.Track).ToList()
-            : results.Values.SelectMany(r => r.Items).Where(t => !saving || t.Download)
-                .OrderByDescending(t => t.CanPlay).ThenByDescending(t => MatchQuality(t, submittedQuery))
-                .ThenBy(t => t.Source).ToList();
+            : RankOnline(matches, submittedQuery, saving);
         onlineGrid.Replace(tracks, DownloadsOpen, reset);
         onlineGrid.Visible = tracks.Count > 0;
         bool initial = !DownloadsOpen && submittedQuery == "";
         bool busy = lookup != null && !DownloadsOpen;
-        int failed = results.Values.Count(r => r.Error != null);
+        int failed = matches.Count(r => r.Error != null);
         string state = busy ? $"搜索中  {results.Count} / {expectedSources}" : failed > 0 ? $"{failed} 个音源暂不可用" : "";
         int playable = tracks.Count(t => t.CanPlay);
         pageDescription.Text = DownloadsOpen ? $"已下载 {downloads.Values.Count(j => j.Local != null)} 首" :
-            initial ? "开源项目整合  ·  按需联网" : $"{playable} 首可播   ·   {tracks.Count(t => t.Download)} 首可下载";
+            initial ? "在映和内试听和下载" : $"{playable} 首可播   ·   {tracks.Count(t => t.Download)} 首可下载";
         string location = string.IsNullOrEmpty(store.State.MusicDownloadFolder) ? "首次下载时选择保存目录" : store.State.MusicDownloadFolder;
         onlineStatus.Text = DownloadsOpen ? location :
-            initial ? "搜索时仅向所选音源发送关键词" :
+            initial ? "提交后搜索所选音源" :
             $"“{submittedQuery}”  ·  {tracks.Count} 条结果" + (state == "" ? "" : "     " + state);
         tips.SetToolTip(onlineStatus, onlineStatus.Text);
         onlineStatusAction.Text = DownloadsOpen ? "打开目录" : busy ? "停止搜索" : "音源详情";
@@ -266,12 +283,12 @@ public sealed partial class MainWindow
         onlineStatusAction.Enabled = !DownloadsOpen || !string.IsNullOrEmpty(store.State.MusicDownloadFolder);
         onlinePrompt.Visible = onlineHint.Visible = tracks.Count == 0;
         onlinePrompt.Text = DownloadsOpen ? "还没有下载的歌曲" : initial ? "试试这些关键词" :
-            busy ? "正在查找歌曲…" : failed == expectedSources ? "暂时连不上音源" :
+            busy ? "正在查找歌曲…" : failed > 0 && failed == matches.Count ? "暂时连不上音源" :
             saving ? "没有可下载的歌曲" : "没有找到匹配的歌曲";
         onlineHint.Text = DownloadsOpen ? "点歌曲旁的“下载”，保存后会自动加入音乐库。" :
-            initial ? "选一个关键词开始听歌。下载前请核对作品许可。" :
+            initial ? "点选下方关键词，或输入歌名、歌手。录音保存后会自动加入音乐库。" :
             busy ? "先返回的歌曲会直接显示在这里。" :
-            failed == expectedSources ? "请检查网络，或换个音源再搜索。" :
+            failed > 0 && failed == matches.Count ? (matches.Count == 1 ? matches[0].Error : "请检查网络，或换个音源再搜索。") :
             saving ? "切换到“搜歌曲”查看仅支持播放的结果。" : "换个关键词或音源再试。";
         foreach (var item in suggestions) item.Visible = initial;
         LayoutOnlinePage();
@@ -287,25 +304,44 @@ public sealed partial class MainWindow
         onlineGrid.Invalidate();
     }
 
+    void SelectMusicSource(MusicSource? value)
+    {
+        chosenSource = value;
+        // A filter change must not send a draft query to any provider.
+        if (submittedQuery.Length == 0 || submittedQuery != onlineQuery.Text.Trim())
+        {
+            ResetOnlineSearch(keepInput: true);
+            onlineQuery.Focus();
+            return;
+        }
+        // Filtering a completed aggregate search should not repeat eight requests.
+        if (lookup == null
+            && (value is { } source ? results.GetValueOrDefault(source) is { Error: null }
+                : results.Count == OnlineMusic.Sources.Length))
+        {
+            if (DownloadsOpen) onlineTab = OnlineTab.Search;
+            UpdateOnlineView(true);
+            return;
+        }
+        SubmitOnlineSearch();
+    }
+
     void ChooseSource()
     {
         var menu = OnlineMenu();
         void Add(MusicSource? value, string label)
         {
             var item = new ToolStripMenuItem(label) { Checked = chosenSource == value };
-            item.Click += (_, _) =>
-            {
-                chosenSource = value;
-                if (onlineQuery.Text.Trim().Length > 0) SubmitOnlineSearch();
-                else ResetOnlineSearch();
-            };
+            item.Click += (_, _) => SelectMusicSource(value);
             menu.Items.Add(item);
         }
-        Add(null, "公开曲库 · 3 家");
-        menu.Items.Add(new ToolStripSeparator());
+        Add(null, $"全部音源 · {OnlineMusic.Sources.Length}");
         foreach (var source in OnlineMusic.Sources)
         {
-            Add(source, OnlineMusic.Name(source) + (source == MusicSource.Audius ? " · 仅播放" : ""));
+            if (source is MusicSource.Wikimedia or MusicSource.Archive) menu.Items.Add(new ToolStripSeparator());
+            string suffix = results.TryGetValue(source, out var result)
+                ? result.Error == null ? $"    {result.Items.Count} 首" : "    重试" : "";
+            Add(source, OnlineMusic.Name(source) + suffix);
         }
         UiMenus.DisposeAfterClose(menu, this);
         menu.Show(sourcePicker, new Point(0, sourcePicker.Height));
@@ -323,23 +359,11 @@ public sealed partial class MainWindow
         {
             lookup.Cancel(); lookup = null;
             expectedSources = results.Count;
-            if (expectedSources == 0) ResetOnlineSearch();
+            if (expectedSources == 0) ResetOnlineSearch(keepInput: true);
             else UpdateOnlineView();
             return;
         }
-        var menu = OnlineMenu();
-        foreach (var source in OnlineMusic.Sources)
-        {
-            if (chosenSource != null && source != chosenSource) continue;
-            var r = results.GetValueOrDefault(source);
-            string info = r?.Error ?? (r == null ? source == MusicSource.Audius ? "在线播放" : "按作品许可下载" :
-                $"{r.Items.Count} 条结果   {r.Items.Count(t => t.CanPlay)} 可播   {r.Items.Count(t => t.Download)} 可下载");
-            var item = new ToolStripMenuItem($"{OnlineMusic.Name(source)}    {info}");
-            item.Click += (_, _) => { chosenSource = source; if (onlineQuery.TextLength > 0) SubmitOnlineSearch(); else UpdateOnlineView(); };
-            menu.Items.Add(item);
-        }
-        UiMenus.DisposeAfterClose(menu, this);
-        menu.Show(onlineStatusAction, new Point(0, onlineStatusAction.Height));
+        ShowMusicSources();
     }
 
     void PlayOnline(OnlineTrack? track)
@@ -353,7 +377,7 @@ public sealed partial class MainWindow
             _ = PlayWithFeedback(list, list.IndexOf(local), false);
             return;
         }
-        if (track is { CanPlay: false }) { OpenMusicPage(track.Page); return; }
+        if (track is { CanPlay: false }) { ShowNotice(OnlinePage, "这首歌当前不可播放。", NoticeLevel.Info); return; }
         var queue = onlineGrid.Items.Where(t => t.CanPlay).ToList();
         int index = track == null ? 0 : queue.FindIndex(t => t.Key == track.Key);
         if (index < 0 && track != null) { queue = [track]; index = 0; }
@@ -372,8 +396,7 @@ public sealed partial class MainWindow
             else if (job?.Active == true && DownloadsOpen) { job.Cancellation!.Cancel(); onlineGrid.Invalidate(); }
             else if (job?.Active == true) SetOnlineTab(OnlineTab.Downloads);
             else if (track.Download) StartMusicDownload(track);
-            else if (!track.CanPlay) OpenMusicPage(track.Page);
-            else ShowNotice(OnlinePage, "该音源仅开放在线播放。", NoticeLevel.Info);
+            else ShowNotice(OnlinePage, "这首歌未开放下载，可以在映和内试听。", NoticeLevel.Info);
             return;
         }
         var menu = OnlineMenu();
@@ -396,31 +419,16 @@ public sealed partial class MainWindow
 
     void AddMusicOrigin(ContextMenuStrip menu, MusicOrigin origin)
     {
-        string label = origin.Source + (origin.License == "" ? "" : " · " + origin.License);
-        if (origin.Page.Length != 0)
-            menu.Items.Add("打开来源页    " + label, null, (_, _) => Try(() => OpenMusicPage(origin.Page)));
-        else menu.Items.Add(new ToolStripMenuItem(label) { Enabled = false });
-        if (!string.IsNullOrWhiteSpace(origin.LicenseUrl) && OnlineMusic.ReadLicense(origin.LicenseUrl) != "")
-        {
-            menu.Items.Add("查看作品许可", null, (_, _) => Try(() => OpenMusicPage(origin.LicenseUrl)));
-            if (!string.IsNullOrWhiteSpace(origin.Title))
-                menu.Items.Add("复制来源与署名", null, (_, _) => Try(() =>
-                {
-                    Clipboard.SetText(origin.Attribution());
-                    ShowNotice(page, "已复制来源、署名和许可信息，请按原始作品页的要求使用。", NoticeLevel.Info);
-                }));
-        }
+        menu.Items.Add("来源与许可    " + origin.Source, null, (_, _) => ShowMusicOrigin(origin));
+        if (!string.IsNullOrWhiteSpace(origin.Title))
+            menu.Items.Add("复制来源与署名", null, (_, _) => CopyMusicCredit(origin));
     }
 
-    static void OpenMusicPage(string url)
+    void CopyMusicCredit(MusicOrigin origin) => Try(() =>
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" || !uri.IsDefaultPort || uri.UserInfo != "" ||
-            uri.IdnHost is not ("music.163.com" or "y.qq.com" or "www.kugou.com" or "music.apple.com" or "www.jamendo.com"
-                or "archive.org" or "commons.wikimedia.org" or "freemusicarchive.org" or "audius.co"
-                or "5ssearch.kugou.com" or "dig.ccmixter.org" or "creativecommons.org" or "www.creativecommons.org"))
-            throw new InvalidDataException("来源页地址无效。");
-        Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
-    }
+        Clipboard.SetText(origin.Attribution());
+        ShowNotice(page, "已复制曲目来源和署名。", NoticeLevel.Info);
+    });
 
     DownloadJob? JobFor(OnlineTrack track) => downloads.GetValueOrDefault(track.Key);
 

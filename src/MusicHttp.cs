@@ -18,7 +18,7 @@ internal static class MusicHttp
     static readonly HttpClient client = new(new SocketsHttpHandler
     {
         UseCookies = false, AllowAutoRedirect = false, UseProxy = false,
-        ConnectTimeout = TimeSpan.FromSeconds(7), PooledConnectionLifetime = TimeSpan.FromMinutes(3),
+        MaxResponseHeadersLength = 192, ConnectTimeout = TimeSpan.FromSeconds(10), PooledConnectionLifetime = TimeSpan.FromMinutes(3),
         MaxConnectionsPerServer = 6, ConnectCallback = Connect
     }) { Timeout = Timeout.InfiniteTimeSpan };
 
@@ -66,26 +66,43 @@ internal static class MusicHttp
         bool Match(string pattern) => Regex.IsMatch(host, pattern, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
         bool audioNode = source == MusicSource.Audius && (Match(@"^audius-\d+\.staked\.cloud$")
             || Match(@"^audius-creator-\d+\.theblueprint\.xyz$") || Match(@"^audius-content-\d+\.figment\.io$")
-            || Match(@"^val\d+\.open-audio-validator\.com$") || host == "v.monophonic.digital");
+            || Match(@"^val\d+\.open-audio-validator\.com$") || host == "v.monophonic.digital"
+            || host == "validator.stuffisup.com" || Match(@"^audius-discovery-\d+\.altego\.net$"));
         if (artwork) return audioNode;
         return source switch
         {
             MusicSource.Wikimedia => media ? host == "upload.wikimedia.org" : host is "commons.wikimedia.org" or "api.openverse.org",
             MusicSource.Audius => host == "api.audius.co" || media && (Match(@"^validator\.[0-9a-f]{32}\.r2\.cloudflarestorage\.com$")
                 || Match(@"^[a-z0-9-]+\.audius\.(co|org)$") || audioNode),
-            MusicSource.Archive => host == "archive.org" || media && Match(@"^(ia|dn)\d+\.[a-z0-9]+\.archive\.org$"),
+            MusicSource.Incompetech => host == "incompetech.com" && (media
+                ? uri.AbsolutePath.StartsWith("/music/royalty-free/mp3-royaltyfree/", StringComparison.Ordinal)
+                  && uri.AbsolutePath.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase) && uri.Query == ""
+                : uri.AbsolutePath is "/music/royalty-free/pieces.json" or "/agent-section/"),
+            MusicSource.ScottBuckley => host == "www.scottbuckley.com.au" && (media
+                ? uri.AbsolutePath.StartsWith("/library/wp-content/uploads/", StringComparison.Ordinal)
+                  && uri.AbsolutePath.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase) && uri.Query == ""
+                : uri.AbsolutePath.StartsWith("/library/wp-json/wp/v2/", StringComparison.Ordinal)),
+            MusicSource.CcMixter => host == "ccmixter.org" && (media
+                ? uri.AbsolutePath.StartsWith("/content/", StringComparison.Ordinal) && uri.Query == ""
+                : uri.AbsolutePath == "/api/query"),
+            MusicSource.Jamendo => media
+                ? host == "prod-1.storage.jamendo.com" && (uri.AbsolutePath == "/" || uri.AbsolutePath.StartsWith("/download/track/", StringComparison.Ordinal))
+                : host == "api.openverse.org" && uri.AbsolutePath.StartsWith("/v1/audio/", StringComparison.Ordinal),
+            MusicSource.Archive or MusicSource.FreeMusicArchive => host == "archive.org" || media && Match(@"^(ia|dn)\d+\.[a-z0-9]+\.archive\.org$"),
 
             _ => false
         };
     }
 
-    internal static async Task<HttpResponseMessage> SendAsync(MusicSource source, Uri uri, bool media, CancellationToken token, long offset = 0, bool artwork = false)
+    internal static async Task<HttpResponseMessage> SendAsync(MusicSource source, Uri uri, bool media, CancellationToken token, long offset = 0, bool artwork = false, string? upload = null)
     {
         for (int redirect = 0; redirect <= 5; ++redirect)
         {
             if (!Allowed(uri, source, media, artwork)) throw new InvalidDataException("音乐源返回了未受信任的地址。");
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
             request.Headers.UserAgent.ParseAdd("HARMOVUE/2.1 (+https://github.com/fengyuan0601-prog/HARMOVUE)");
+            if (source == MusicSource.CcMixter && media && upload != null)
+                request.Headers.Referrer = new Uri(OnlineMusic.CcRecord(upload));
             if (offset > 0) request.Headers.Range = new RangeHeaderValue(offset, null);
             var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
             if (response.StatusCode is HttpStatusCode.OK or HttpStatusCode.PartialContent) return response;

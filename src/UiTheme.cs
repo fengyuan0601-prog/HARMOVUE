@@ -441,6 +441,22 @@ enum UiButtonStyle { Secondary, Quiet, Primary, Navigation, Tab, Circle }
 
 sealed class UiButton : Button
 {
+    // An opaque search field or message strip sits above the acrylic frame.
+    // Keep its child buttons on the same solid material as the text field.
+    NativeChildLayer? solidLayer;
+    protected override CreateParams CreateParams => solidLayer?.Configure(base.CreateParams) ?? base.CreateParams;
+    protected override void CreateHandle()
+    {
+        if (Parent is SurfacePanel { SolidSurface: true }) solidLayer ??= new();
+        if (solidLayer != null) solidLayer.Create(base.CreateHandle);
+        else base.CreateHandle();
+    }
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        solidLayer?.Activate(Handle, RecreateHandle);
+    }
+
     bool hot, selected, pressed;
     double selectionAmount;
     UiMotion? selectionMotion;
@@ -522,8 +538,7 @@ sealed class UiButton : Button
         var g = e.Graphics;
         // Button invalidations can invoke OnPaint without another background
         // pass. Always replace this control's pixels before drawing its face.
-        if (Parent is SurfacePanel { SolidSurface: true } shell) g.Clear(shell.BackColor);
-        else GlassCanvas.PaintParent(this, g);
+        GlassCanvas.PaintParent(this, g);
         g.SmoothingMode = SmoothingMode.AntiAlias;
         float s = DeviceDpi / 96f;
         g.CompositingMode = CompositingMode.SourceOver;

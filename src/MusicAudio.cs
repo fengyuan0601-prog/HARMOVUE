@@ -12,7 +12,10 @@ internal sealed class MusicAudio : IDisposable
     readonly OnlineTrack track;
     readonly AudioTarget target;
     readonly bool saving;
-    readonly byte[] prefix = new byte[8192];
+    byte[] prefix = new byte[8192];
+    byte[]? tail;
+    const int ProbeTail = 128 * 1024;
+    const int StartBuffer = 512 * 1024;
     HttpResponseMessage? response;
     Stream? input;
     int headLength;
@@ -44,18 +47,26 @@ internal sealed class MusicAudio : IDisposable
     async Task ConnectAsync(long offset, CancellationToken cancel)
     {
         response?.Dispose();
-        response = await MusicHttp.SendAsync(track.Source, target.Uri, true, cancel, offset).ConfigureAwait(false);
+        response = await MusicHttp.SendAsync(track.Source, target.Uri, true, cancel, offset, upload: track.Id).ConfigureAwait(false);
         var h = response.Content.Headers;
         string mime = h.ContentType?.MediaType?.ToLowerInvariant() ?? "";
-        if (mime.StartsWith("text/", StringComparison.Ordinal) || mime is "application/json" or "application/xml"
-            || h.ContentEncoding.Count != 0) throw new InvalidDataException("来源未返回原始音频。");
+        bool attachment = string.Equals(h.ContentDisposition?.DispositionType, "attachment", StringComparison.OrdinalIgnoreCase);
+        // The Jamendo attachment endpoint labels MP3s as text/html. Only the
+        // explicit attachment response can use this exception. Its bytes must
+        // still pass type, size, duration and native decoder checks.
+        bool jamendoFile = saving && track.Source == MusicSource.Jamendo && attachment;
+        if (mime.StartsWith("text/", StringComparison.Ordinal) && !(jamendoFile && mime == "text/html")
+            || mime is "application/json" or "application/xml" || h.ContentEncoding.Count != 0)
+            throw new InvalidDataException("来源未返回原始音频。");
         long count = h.ContentLength ?? -1;
+        if (saving && (track.Source == MusicSource.Jamendo && !attachment || Digest.Length == 0 && (count <= 0 || ExpectedDuration <= 0)))
+            throw new InvalidDataException("音源没有提供可核对的完整下载文件。");
         if (offset == 0)
         {
             if (response.StatusCode == HttpStatusCode.PartialContent && (h.ContentRange?.From != 0 || h.ContentRange.Length != count))
                 throw new InvalidDataException("来源只提供了音频片段。");
             if (count < 0) count = target.Bytes > 0 ? target.Bytes : -1;
-            if (count > MusicHttp.MaxAudio) throw new InvalidDataException("单曲超过 384 MiB，请在来源页获取。");
+            if (count > MusicHttp.MaxAudio) throw new InvalidDataException("单曲超过 384 MiB。");
             if (count is >= 0 and < 4096 || target.Bytes > 0 && target.Bytes != count)
                 throw new InvalidDataException("文件大小与来源信息不符。");
             Length = count;
@@ -69,12 +80,15 @@ internal sealed class MusicAudio : IDisposable
 
     async Task ReadHeadAsync(CancellationToken cancel)
     {
-        headLength = await input!.ReadAtLeastAsync(prefix, 4096, throwOnEndOfStream: false, cancel).ConfigureAwait(false);
+        // For duration probes mpv reads the last packets and returns to the
+        // start. Keep two small windows for the lifetime of this reader.
+        if (!saving && Length > prefix.Length) prefix = new byte[(int)Math.Min(Length, StartBuffer)];
+        headLength = await input!.ReadAtLeastAsync(prefix.AsMemory(0, 8192), 4096, throwOnEndOfStream: false, cancel).ConfigureAwait(false);
         cursor = headLength;
         if (MusicDockDownload.LooksLikeError(prefix.AsSpan(0, headLength)))
             throw new InvalidDataException("来源返回了错误页面，请重新搜索。");
         Extension = Detect(prefix.AsSpan(0, headLength));
-        if (headLength < 4096 || !FormatMatches(track.Format, Extension)) throw new InvalidDataException("音频格式无效或不受支持。");
+        if (headLength < 4096 || !FormatMatches(saving ? track.SaveFormat : track.Format, Extension)) throw new InvalidDataException("音频格式无效或不受支持。");
     }
 
     internal static bool FormatMatches(string expected, string extension) => expected switch
@@ -109,6 +123,20 @@ internal sealed class MusicAudio : IDisposable
         return true;
     }
 
+    async Task ReadTailAsync(CancellationToken token)
+    {
+        long start = Length - ProbeTail;
+        using var end = await MusicHttp.SendAsync(track.Source, target.Uri, true, token, start, upload: track.Id).ConfigureAwait(false);
+        var h = end.Content.Headers;
+        if (end.StatusCode != HttpStatusCode.PartialContent || h.ContentRange?.From != start || h.ContentRange.Length != Length
+            || h.ContentLength.HasValue && h.ContentLength != ProbeTail || h.ContentEncoding.Count != 0)
+            throw new InvalidDataException("音源不支持跳转到该位置。");
+        byte[] data = new byte[ProbeTail];
+        var stream = await end.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        await stream.ReadExactlyAsync(data, token).ConfigureAwait(false);
+        tail = data;
+    }
+
     internal async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
@@ -122,6 +150,31 @@ internal sealed class MusicAudio : IDisposable
         }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timeout.CancelAfter(TimeSpan.FromSeconds(saving ? 45 : 18));
+        if (!saving && Length > StartBuffer + ProbeTail && Position >= Length - ProbeTail && (cursor != Position || tail != null))
+        {
+            if (tail == null) await ReadTailAsync(timeout.Token).ConfigureAwait(false);
+            int copied = (int)Math.Min(buffer.Length, Length - Position);
+            tail!.AsMemory((int)(Position - (Length - ProbeTail)), copied).CopyTo(buffer);
+            Position += copied;
+            return copied;
+        }
+        // Consume short forward seeks near the beginning from the open body.
+        if (!saving && cursor == headLength && Position < prefix.Length && Position >= headLength)
+        {
+            do
+            {
+                int requested = Math.Min(65536, prefix.Length - headLength);
+                int read = await input!.ReadAsync(prefix.AsMemory(headLength, requested), timeout.Token).ConfigureAwait(false);
+                if (read == 0) throw new EndOfStreamException();
+                headLength += read;
+                cursor = headLength;
+            }
+            while (Position >= headLength);
+            int copied = Math.Min(headLength - (int)Position, buffer.Length);
+            prefix.AsMemory((int)Position, copied).CopyTo(buffer);
+            Position += copied;
+            return copied;
+        }
         if (cursor != Position) await ConnectAsync(Position, timeout.Token).ConfigureAwait(false);
         if (Length > 0 && Length - Position < buffer.Length) buffer = buffer[..(int)(Length - Position)];
         int count = await input!.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);

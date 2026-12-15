@@ -31,6 +31,7 @@ internal sealed class OnlineTrackGrid : GlassDataGridView
     internal Func<OnlineTrack, Bitmap?> AlbumCover = _ => null;
     internal bool InDownloads, Paused, Buffering;
     int hoverRow = -1, hoverCol = -1;
+    string? pressedTrack;
     readonly Dictionary<int, Bitmap> discs = [];
     int coverSize;
 
@@ -72,7 +73,8 @@ internal sealed class OnlineTrackGrid : GlassDataGridView
                 Part.Source => t.Credit,
                 Part.Play => Label(t, Part.Play) + " · " + t.Title,
                 Part.Download when Job(t)?.Local != null => "打开所在文件夹",
-                Part.Download => Job(t)?.Failure ?? (!t.Download ? "此音源未开放下载" : Label(t, Part.Download)),
+                Part.Download => Job(t)?.Failure ?? (!t.Download ? "这首歌未开放下载" : Job(t)?.Active == true
+                    ? Label(t, Part.Download) : "下载 " + t.SaveFormat + " 原文件"),
                 Part.More => "来源与更多操作",
                 _ => ""
             };
@@ -88,16 +90,18 @@ internal sealed class OnlineTrackGrid : GlassDataGridView
             hoverRow = hoverCol = -1;
             if ((uint)e.RowIndex < (uint)RowCount) InvalidateRow(e.RowIndex);
         };
+        CellMouseDown += (_, e) => pressedTrack = (uint)e.RowIndex < (uint)Items.Count ? Items[e.RowIndex].Key : null;
         CellMouseClick += (_, e) =>
         {
             if ((uint)e.RowIndex >= (uint)Items.Count || e.ColumnIndex < 0) return;
+            if (pressedTrack != Items[e.RowIndex].Key) return;
             var part = e.Button == MouseButtons.Right ? Part.More : (Part)e.ColumnIndex;
             if (part >= Part.Play && e.Button is MouseButtons.Left or MouseButtons.Right)
                 Execute?.Invoke(Items[e.RowIndex], part, PointToClient(MousePosition));
         };
         CellMouseDoubleClick += (_, e) =>
         {
-            if ((uint)e.RowIndex < (uint)Items.Count && e.Button == MouseButtons.Left && e.ColumnIndex < (int)Part.Play)
+            if ((uint)e.RowIndex < (uint)Items.Count && pressedTrack == Items[e.RowIndex].Key && e.Button == MouseButtons.Left && e.ColumnIndex < (int)Part.Play)
                 Execute?.Invoke(Items[e.RowIndex], Part.Play, Point.Empty);
         };
         Resize += (_, _) => SizeColumns();
@@ -159,9 +163,9 @@ internal sealed class OnlineTrackGrid : GlassDataGridView
         {
             Part.Track => t.Label,
             Part.Source => t.Credit,
-            Part.Format => InDownloads && job != null ? job.Detail : t.Format,
+            Part.Format => InDownloads && job != null ? job.Detail : t.SaveFormat != t.Format ? $"试听 {t.Format} · 下载 {t.SaveFormat}" : t.Format,
             Part.Duration => MainWindow.DurationText(t.Duration),
-            Part.Play => !t.CanPlay && job?.Local == null ? "原站" : t.Key != Playing ? "播放" : Buffering ? "连接中" : Paused ? "继续播放" : "暂停",
+            Part.Play => !t.CanPlay && job?.Local == null ? "不可播" : t.Key != Playing ? "播放" : Buffering ? "连接中" : Paused ? "继续播放" : "暂停",
             Part.Download => job?.Local != null ? (InDownloads ? "定位" : "已下载") : job?.Active == true ? InDownloads ? "取消" : job.Caption
                 : job?.Failure != null ? "重试" : t.Download ? "下载" : t.CanPlay ? "仅播放" : "—",
             _ => "更多"
@@ -256,7 +260,7 @@ internal sealed class OnlineTrackGrid : GlassDataGridView
         else if (part == Part.Play)
         {
             string play = Label(track, part);
-            if (play is "原站" or "连接中") TextAt(play, area, 9, hover ? signal : dim, center: true);
+            if (play is "不可播" or "连接中") TextAt(play, area, 9, hover ? signal : dim, center: true);
             else
             {
                 int size = P(35);
@@ -280,6 +284,13 @@ internal sealed class OnlineTrackGrid : GlassDataGridView
                 TextAt(label, new Rectangle(box.X + P(34), box.Y, box.Width - P(36), box.Height), 9.5f, color);
             }
             else TextAt(label, area, 9.3f, actionable ? signal : dim, center: true);
+        }
+        else if (part == Part.Format && !InDownloads && track.Format != track.SaveFormat)
+        {
+            var top = new Rectangle(area.X, area.Y + area.Height / 2 - P(22), area.Width, P(22));
+            TextAt("试听 " + track.Format, top, 9, dim, center: true);
+            top.Offset(0, P(22));
+            TextAt("下载 " + track.SaveFormat, top, 9, signal, center: true);
         }
         else if (part == Part.Source)
         {

@@ -10,9 +10,10 @@ HARMOVUE 自有源代码按 GPL-3.0-or-later 发布。以下组件保留自己�
 - 将 [download.py](https://github.com/HRuiCcc/RuiC-MusicDock/blob/c993ebc9f96d41f7ea6086946c2fd70e64575bc4/musicdock/download.py) 的两秒滑动测速、错误页和短片段检测，以及 [textutils.py](https://github.com/HRuiCcc/RuiC-MusicDock/blob/c993ebc9f96d41f7ea6086946c2fd70e64575bc4/musicdock/textutils.py) 的文件名规范化、UTF-8 长度限制移植为 C#。结合映和的原站许可复核、摘要比对、libmpv 音轨探测、重名保护与 SQLite 记录使用。未引入上游的私有接口、聚合镜像、封面资产、应用标识或音频。
 - 音乐版权归相应权利人，请按来源许可使用。
 
-- 维基共享和互联网档案馆只展示通过许可筛选的条目。录音与作品权利需要分别核对，来源标记可能出错。查看[维基共享指引](https://commons.wikimedia.org/wiki/Commons:Reusing_content_outside_Wikimedia)、[互联网档案馆权利说明](https://archivesupport.zendesk.com/hc/en-us/articles/360014759692-Rights)和具体条目的原始页面。Openverse 仅作维基共享搜索回退索引。
+- 维基共享和互联网档案馆只展示通过许可筛选的条目。录音与作品权利需要分别核对，来源标记可能出错。查看[维基共享指引](https://commons.wikimedia.org/wiki/Commons:Reusing_content_outside_Wikimedia)、[互联网档案馆权利说明](https://archivesupport.zendesk.com/hc/en-us/articles/360014759692-Rights)和具体条目的原始页面。Openverse 用于维基共享搜索回退和 Jamendo 曲目索引。自由音乐档案仅使用互联网档案馆中相应集合中通过筛选的条目。
 - 应用提供来源页、作者信息和具体许可入口。CC BY、BY-SA 等条款按作品页执行。CC0 是权利人声明，公有领域标记是来源对状态的说明。请核实所在地区权利状态和计划用途。
-- Audius 音频和封面仅供本次会话在线播放与显示，遵循 [API 条款](https://audius.co/documents/ApiTerms.pdf)及[隐私政策](https://audius.co/legal/privacy-policy)。音频不提供下载，封面不持久保存。
+- Audius 遵循 [API 条款](https://audius.co/documents/ApiTerms.pdf)及[隐私政策](https://audius.co/legal/privacy-policy)。试听流与封面仅在当前会话使用。由作者单独开放下载的原文件通过官方接口获取，使用范围由相应权利人决定。
+- ccMixter 使用作品标注的许可。Jamendo 依赖 Openverse 记录及专用下载响应。Incompetech 和 Scott Buckley 使用作者公开的 CC BY 4.0 作品。来源、限制与判断条件详见[在线曲库](docs/ONLINE_MUSIC.md)。
 - 软件和源码包不附带曲库内容。平台名称只用于识别来源，未声明平台合作或背书。
 
 ## 运行依赖
