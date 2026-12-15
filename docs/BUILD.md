@@ -48,7 +48,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1 -SourceOnl
 | 开关 | 何时运行 | 需要 |
 | --- | --- | --- |
 | `--test-search` | 总是 | — |
-| `--test-online-music` | 总是 | 八个曲库的合成响应、权限、文件与备份样本，无需联网 |
+| `--test-online-music` | 总是 | 十一个曲库的合成响应、权限、文件与备份样本，无需联网 |
 | `--test-library-data` | 总是 | — |
 | `--test-playback-transitions` | 应用旁有 `libmpv-2.dll` | `-MediaSample`：约 2 秒、含音视频的本地 .mp4，会被复制，原件不改 |
 | `--test-subtitle-service` | 同上 | 同上 |
@@ -57,7 +57,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1 -SourceOnl
 
 `LOCALMEDIA_DATA` 环境变量让应用使用指定的资料库目录，仅供开发和测试。不要把它指向个人资料库；未设置时应用使用默认资料库。
 
-如需手动检查公网来源，另建空的 `LOCALMEDIA_DATA` 后单独运行 `LocalMedia.exe --test-online-live`。此项需要固定播放内核和外网，会在[八个曲库](ONLINE_MUSIC.md)查询固定的公开关键词并测试流式解码、在隔离目录内下载并回放符合许可筛选条件的录音。运行结果保存在 `online-live.txt`，不要分发测试音频。曲库、许可或网络变化都可能使在线测试失败，应先看各来源结果，不能用在线测试替代离线回归。常规构建、回归和 CI 不运行此项。
+如需检查公网来源，先为每次测试指定新的空目录作为 `LOCALMEDIA_DATA`。以下两项需要固定播放内核和外网，均先执行在线音乐的离线检查。常规构建、回归及 CI 不运行公网测试。
+
+- `LocalMedia.exe --test-online-live` 查询[十一个曲库](ONLINE_MUSIC.md)，执行在线解码、下载、回放及备份恢复。结果写入 `online-live.txt`。
+- `LocalMedia.exe --test-online-cn` 仅查询网易云音乐、酷我音乐和 5sing，以「古琴」「高山流水」检查试听、跳转、保存、回放及署名。结果写入 `online-cn.txt`。
+
+公开曲目、下载设置、限流与网络变化都可能使测试失败。请核对每家结果，用新的隔离目录复测。不要分发测试音频。
 
 ## 可选预热辅助程序
 

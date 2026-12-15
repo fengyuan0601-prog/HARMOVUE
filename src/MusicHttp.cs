@@ -15,8 +15,13 @@ internal static class MusicHttp
 {
     internal const long MaxAudio = 384L * 1024 * 1024;
     internal const int MaxText = 2 * 1024 * 1024;
-    static readonly HttpClient client = new(new SocketsHttpHandler
+    // Only opt in for metadata. Keep original on-the-wire audio lengths,
+    // range offsets, hashes and the image reader's limits unchanged.
+    static readonly HttpClient client = CreateClient(DecompressionMethods.None);
+    static readonly HttpClient queries = CreateClient(DecompressionMethods.GZip);
+    static HttpClient CreateClient(DecompressionMethods compression) => new(new SocketsHttpHandler
     {
+        AutomaticDecompression = compression,
         UseCookies = false, AllowAutoRedirect = false, UseProxy = false,
         MaxResponseHeadersLength = 192, ConnectTimeout = TimeSpan.FromSeconds(10), PooledConnectionLifetime = TimeSpan.FromMinutes(3),
         MaxConnectionsPerServer = 6, ConnectCallback = Connect
@@ -68,9 +73,30 @@ internal static class MusicHttp
             || Match(@"^audius-creator-\d+\.theblueprint\.xyz$") || Match(@"^audius-content-\d+\.figment\.io$")
             || Match(@"^val\d+\.open-audio-validator\.com$") || host == "v.monophonic.digital"
             || host == "validator.stuffisup.com" || Match(@"^audius-discovery-\d+\.altego\.net$"));
-        if (artwork) return audioNode;
+        string path = uri.AbsolutePath;
+        if (artwork) return source switch
+        {
+            MusicSource.NetEase => Match(@"^p[0-9]+\.music\.126\.net$") && path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
+                && uri.Query == "?param=240y240",
+            MusicSource.Kuwo => host == "img1.kuwo.cn" && uri.Query == ""
+                && Regex.IsMatch(path, @"\A/star/albumcover/120/[a-zA-Z0-9_/-]{1,96}\.(jpg|png)\z", RegexOptions.NonBacktracking),
+            MusicSource.FiveSing => host == "wsingbssdl.kugou.com" && uri.Query == ""
+                && Regex.IsMatch(path, @"\A/[a-fA-F0-9]{32}\.(jpg|png)_188x188\.(jpg|png)\z", RegexOptions.NonBacktracking),
+            _ => audioNode
+        };
         return source switch
         {
+            MusicSource.NetEase => media
+                ? Match(@"^m[0-9]+[a-z]?\.music\.126\.net$")
+                : host == "music.163.com" && path is "/api/cloudsearch/pc" or "/api/v3/song/detail" or "/api/song/enhance/player/url/v1",
+            MusicSource.Kuwo => media
+                ? Match(@"^(?:kw-[a-z0-9-]+|[a-z0-9-]+\.sycdn)\.kuwo\.cn$") && path.Contains("/resource/", StringComparison.Ordinal)
+                : host == "search.kuwo.cn" && path == "/r.s" || host == "antiserver.kuwo.cn" && path == "/anti.s",
+            MusicSource.FiveSing => media
+                ? Match(@"^wsaudiobssdl(?:big)?(?:\.cloud)?\.kugou\.com$") && path.Contains("/bss/", StringComparison.Ordinal)
+                : host == "5ssearch.kugou.com" && path == "/home/json"
+                    || host == "5sapi.kugou.com" && path == "/song/getSongUrl"
+                    || host == "5sing.kugou.com" && Regex.IsMatch(path, @"\A/(yc|fc|bz)/[0-9]{1,20}\.html\z", RegexOptions.NonBacktracking),
             MusicSource.Wikimedia => media ? host == "upload.wikimedia.org" : host is "commons.wikimedia.org" or "api.openverse.org",
             MusicSource.Audius => host == "api.audius.co" || media && (Match(@"^validator\.[0-9a-f]{32}\.r2\.cloudflarestorage\.com$")
                 || Match(@"^[a-z0-9-]+\.audius\.(co|org)$") || audioNode),
@@ -94,23 +120,29 @@ internal static class MusicHttp
         };
     }
 
-    internal static async Task<HttpResponseMessage> SendAsync(MusicSource source, Uri uri, bool media, CancellationToken token, long offset = 0, bool artwork = false, string? upload = null)
+    internal static async Task<HttpResponseMessage> SendAsync(MusicSource source, Uri uri, bool media, CancellationToken token, long offset = 0, bool artwork = false, string? upload = null,
+        Dictionary<string, string>? form = null)
     {
         for (int redirect = 0; redirect <= 5; ++redirect)
         {
             if (!Allowed(uri, source, media, artwork)) throw new InvalidDataException("音乐源返回了未受信任的地址。");
-            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            if (form != null && (source != MusicSource.NetEase || media || artwork))
+                throw new InvalidDataException("此音源不支持表单查询。");
+            using var request = new HttpRequestMessage(form == null ? HttpMethod.Get : HttpMethod.Post, uri);
+            if (form != null) request.Content = new FormUrlEncodedContent(form);
             request.Headers.UserAgent.ParseAdd("HARMOVUE/2.1 (+https://github.com/fengyuan0601-prog/HARMOVUE)");
             if (source == MusicSource.CcMixter && media && upload != null)
                 request.Headers.Referrer = new Uri(OnlineMusic.CcRecord(upload));
             if (offset > 0) request.Headers.Range = new RangeHeaderValue(offset, null);
-            var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            var transport = !media && !artwork && OnlineMusic.DynamicSource(source) ? queries : client;
+            var response = await transport.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
             if (response.StatusCode is HttpStatusCode.OK or HttpStatusCode.PartialContent) return response;
             using (response)
             {
                 if (response.StatusCode is HttpStatusCode.Moved or HttpStatusCode.Redirect or HttpStatusCode.SeeOther
                     or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect && response.Headers.Location is { } next)
                 {
+                    if (form != null) throw new InvalidDataException("音源查询发生重定向，已停止请求。");
                     uri = next.IsAbsoluteUri ? next : new Uri(uri, next);
                     continue;
                 }
@@ -121,10 +153,12 @@ internal static class MusicHttp
         throw new InvalidDataException("音乐源重定向次数过多。");
     }
 
-    internal static async Task<string> TextAsync(MusicSource source, string url, CancellationToken token)
+    internal static async Task<string> TextAsync(MusicSource source, string url, CancellationToken token,
+        Dictionary<string, string>? form = null)
     {
-        using var response = await SendAsync(source, new Uri(url), false, token).ConfigureAwait(false);
-        if (response.Content.Headers.ContentLength > MaxText || response.StatusCode != HttpStatusCode.OK)
+        using var response = await SendAsync(source, new Uri(url), false, token, form: form).ConfigureAwait(false);
+        if (response.Content.Headers.ContentLength > MaxText || response.StatusCode != HttpStatusCode.OK
+            || response.Content.Headers.ContentEncoding.Count != 0)
             throw new InvalidDataException("搜索结果大小异常。");
         await response.Content.LoadIntoBufferAsync(MaxText, token).ConfigureAwait(false);
         return await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);

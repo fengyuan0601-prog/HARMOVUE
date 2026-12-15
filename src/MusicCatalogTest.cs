@@ -24,13 +24,13 @@ internal static class MusicCatalogTest
     internal static void Run(Action<bool, string> check)
     {
         check(OnlineMusic.Sources.Select(OnlineMusic.Name).Distinct().Count() == 8, "Eight distinct in-app catalogues");
-        check(OnlineMusic.Sources.All(s => OnlineMusic.SearchAsync(s, " ", default).GetAwaiter().GetResult().Error != null
+        check(OnlineMusic.AllSources.All(s => OnlineMusic.SearchAsync(s, " ", default).GetAwaiter().GetResult().Error != null
             && OnlineMusic.SearchAsync(s, new string('x', 101), default).GetAwaiter().GetResult().Error != null),
             "Reject empty and overlong queries for every source");
         check(OnlineMusic.ReadLicense("https://creativecommons.org/licenses/by-nc-sa/3.0/us/") == "CC BY-NC-SA 3.0 US"
             && OnlineMusic.ReadLicense("https://creativecommons.org/licenses/by-nc-sa/4.0/us/") == ""
             && OnlineMusic.ReadLicense("https://creativecommons.org/publicdomain/mark/1.0/us/") == "", "Recognize only supported license variants");
-        check(OnlineMusic.Sources.All(s => !MusicHttp.Allowed(new("https://ccmixter.org.example.org/content/a.mp3"), s, true)
+        check(OnlineMusic.AllSources.All(s => !MusicHttp.Allowed(new("https://ccmixter.org.example.org/content/a.mp3"), s, true)
             && !MusicHttp.Allowed(new("https://incompetech.com:9043/music/royalty-free/mp3-royaltyfree/a.mp3"), s, true)
             && !MusicHttp.Allowed(new("https://api.openverse.org/v1/audio/#item"), s, false)), "Reject lookalike hosts, alternate ports and fragments");
         check(!MusicHttp.Allowed(new("https://ccmixter.org/api/query"), MusicSource.CcMixter, true)

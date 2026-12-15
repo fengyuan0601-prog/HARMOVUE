@@ -17,12 +17,12 @@ A Windows local music and video player built with C#, WinForms and libmpv. One l
 
 [查看浅色主题实机截图](docs/images/light.png)。图中为历史版本运行的合成测试库。
 
-开发版 **2.1.0-dev.2**　·　已发布 **2.0.0**　·　[发布说明](RELEASE_NOTES.md)　·　[已知问题](docs/KNOWN_ISSUES.md)　·　[验证范围](docs/VALIDATION.md)
+开发版 **2.1.0-dev.3**　·　已发布 **2.0.0**　·　[发布说明](RELEASE_NOTES.md)　·　[已知问题](docs/KNOWN_ISSUES.md)　·　[验证范围](docs/VALIDATION.md)
 
 ## 功能
 
 - 音乐：歌曲、专辑、歌手、文件夹、收藏与歌单；本地歌词、手动下载歌词、封面、音频详情和 CUE 曲目识别。
-- 「在线音乐」可同时搜索八个曲库，也能按来源筛选。试听、查看署名、按许可下载和入库均在映和内完成。在线曲目用临时队列，不会取代本地队列。
+- 「在线音乐」默认搜索八家音源，支持单独查询或同时查十一家。试听、查看署名、按许可下载和入库均在映和内完成。在线曲目用临时队列，不会取代本地队列。
 - 视频：封面与列表、文件夹、分类与集合；观看进度、观看状态、连续播放、字幕、音轨、倍速与全屏。库视图自动隐藏已确认缺失的影片。
 - 播放：使用成熟的 libmpv 内核。浏览页面时继续播放，主动播放另一类内容时切换输出，并保留两类会话。
 - 数据：媒体原件只读；支持离线记录、重新定位、目录关联、数据库备份与恢复。
@@ -142,9 +142,9 @@ cd HARMOVUE
 
 ## 在线音乐与作品权利
 
-**下载功能主要通过整合开源项目实现。** 映和移植了 HRuiCcc 的 [RuiC-MusicDock](https://github.com/HRuiCcc/RuiC-MusicDock)（[MIT](licenses/RuiC-MusicDock-MIT.txt)）的下载测速、文件命名、错误页与试听片段识别逻辑，结合 libmpv 检查音轨，用 SQLite 保存曲目和来源。映和自有代码采用 [GPL-3.0-or-later](LICENSE)，上游许可和移植范围见[第三方声明](THIRD_PARTY_NOTICES.md)。
+**下载功能主要通过整合开源项目实现。** 映和移植了 HRuiCcc 的 [RuiC-MusicDock](https://github.com/HRuiCcc/RuiC-MusicDock)（[MIT](licenses/RuiC-MusicDock-MIT.txt)）的音源查询、下载测速、文件命名、错误页与试听片段识别逻辑，结合 libmpv 检查音轨，用 SQLite 保存曲目和来源。映和自有代码采用 [GPL-3.0-or-later](LICENSE)，上游许可和移植范围见[第三方声明](THIRD_PARTY_NOTICES.md)。
 
-八个曲库包括 RuiC-MusicDock 默认音源中的维基共享、Audius、ccMixter、Jamendo 和自由音乐档案（存档子集），以及互联网档案馆 FLAC、Incompetech 和 Scott Buckley。网易云音乐、酷我音乐和 5sing 暂未接入。录音、词曲和封面仍由各自权利人授权。可下载范围以每首作品的来源记录为准，详见[使用说明](USAGE.md)和[曲库与下载条件](docs/ONLINE_MUSIC.md)。
+默认同时搜索网易云音乐、酷我音乐、5sing、Audius、ccMixter、维基共享、Jamendo 和自由音乐档案（存档子集）。「全部音源 · 11」还有互联网档案馆 FLAC、Incompetech 和 Scott Buckley。也可单选一家。录音、词曲与封面版权归相应权利人。下载可用性随地区、版本和作者设置变化，详见[使用说明](USAGE.md)和[曲库与下载条件](docs/ONLINE_MUSIC.md)。
 
 ## 许可证
 

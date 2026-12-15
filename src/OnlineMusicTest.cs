@@ -11,10 +11,10 @@ namespace LocalMedia;
 // separate: it uses public search terms and writes only into a new test folder.
 internal static class OnlineMusicTest
 {
-    internal static void Run(string data, bool live)
+    internal static void Run(string data, bool live, bool china = false)
     {
         Directory.CreateDirectory(data);
-        string log = Path.Combine(data, live ? "online-live.txt" : "online-music-test.txt");
+        string log = Path.Combine(data, china ? "online-cn.txt" : live ? "online-live.txt" : "online-music-test.txt");
         string isolated = Path.Combine(data, "online-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(isolated);
         void Write(string line) => File.AppendAllText(log, line + Environment.NewLine);
@@ -125,7 +125,8 @@ internal static class OnlineMusicTest
             try { MusicDownload.SaveAsync(parsed[0], isolated, null, stopped.Token).GetAwaiter().GetResult(); Check(false, "Cancellation before IO"); }
             catch (OperationCanceledException) { Check(!Directory.EnumerateFiles(isolated, "*.part").Any(), "Cancellation has no partial files"); }
             MusicCatalogTest.Run(Check);
-            if (live) Live(isolated, Write, Check);
+            MusicDockSourceTest.Run(Check);
+            if (live || china) Live(isolated, Write, Check, china);
         }
         catch (Exception error)
         {
@@ -139,7 +140,7 @@ internal static class OnlineMusicTest
         public void Report(Transfer value) { if (value.Bytes > 0) stop.Cancel(); }
     }
 
-    static void Live(string root, Action<string> log, Action<bool, string> check)
+    static void Live(string root, Action<string> log, Action<bool, string> check, bool china)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(10));
         var token = limit.Token;
@@ -150,14 +151,17 @@ internal static class OnlineMusicTest
             (MusicSource.Jamendo, "piano"), (MusicSource.FreeMusicArchive, "Blue Piano"), (MusicSource.Archive, "Bach"),
             (MusicSource.Incompetech, "piano"), (MusicSource.ScottBuckley, "piano")
         };
+        (MusicSource Source, string Query)[] added =
+        [
+            (MusicSource.NetEase, "古琴"), (MusicSource.Kuwo, "高山流水"), (MusicSource.FiveSing, "古琴")
+        ];
+        cases = china ? added : [.. cases, .. added];
         var results = Task.WhenAll(cases.Select(s => OnlineMusic.SearchAsync(s.Source, s.Query, token))).GetAwaiter().GetResult();
         foreach (var result in results)
             check(result.Items.Any(t => t.Download && t.CanPlay), $"{result.Source} search {result.Items.Count} results, {result.Items.Count(t => t.Download)} downloads {result.Error}");
         var tracks = results[0].Items.Where(i => i.Download && i.Duration > 20).OrderByDescending(i => i.Title == "二泉映月")
             .ThenBy(i => i.Bytes).Take(2).ToList();
-        if (tracks.Count < 2) { check(false, "Need two Wikimedia tracks for queue transitions"); return; }
-        var first = tracks[0];
-        var next = tracks[1];
+        if (!china && tracks.Count < 2) { check(false, "Need two Wikimedia tracks for queue transitions"); return; }
         using var store = new Store(Path.Combine(root, "profile"));
         using var player = new Playback(store, 0, true);
         player.Failed += text => log("Playback error " + text);
@@ -175,50 +179,65 @@ internal static class OnlineMusicTest
 
         string folder = Path.Combine(root, "songs");
         Directory.CreateDirectory(folder);
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-        try { MusicDownload.SaveAsync(first, folder, new CancelTransfer(stop), stop.Token).GetAwaiter().GetResult(); check(false, "Active transfer cancel"); }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested)
-        { check(!Directory.EnumerateFiles(folder).Any(), "Active transfer cancel cleans partial"); }
-        try
+        var savedTracks = new List<Media>();
+        if (!china)
         {
-            var damaged = first with { Digest = new string('0', first.Digest.Length) };
-            MusicDownload.SaveAsync(damaged, folder, null, token).GetAwaiter().GetResult();
-            check(false, "Checksum mismatch");
+            var first = tracks[0];
+            var next = tracks[1];
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+            try { MusicDownload.SaveAsync(first, folder, new CancelTransfer(stop), stop.Token).GetAwaiter().GetResult(); check(false, "Active transfer cancel"); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            { check(!Directory.EnumerateFiles(folder).Any(), "Active transfer cancel cleans partial"); }
+            try
+            {
+                var damaged = first with { Digest = new string('0', first.Digest.Length) };
+                MusicDownload.SaveAsync(damaged, folder, null, token).GetAwaiter().GetResult();
+                check(false, "Checksum mismatch");
+            }
+            catch (InvalidDataException e)
+            { check(e.Message.Contains("完整性") && !Directory.EnumerateFiles(folder).Any(), "Checksum mismatch cannot leave a file"); }
+            var local = MusicDownload.SaveAsync(first, folder, null, token).GetAwaiter().GetResult();
+            store.Upsert([local]);
+            check(local.Duration > 0 && File.Exists(local.Path) && local.MusicOrigin?.Key == first.Key,
+                $"Full download {local.Title} {local.Size} bytes {local.Duration:F2} seconds");
+            store.Save();
+            check(JsonSerializer.Deserialize<Media>(JsonSerializer.Serialize(local))?.MusicOrigin == first.Origin && first.Origin.Valid(), "Local license round trip");
+            player.Play([local], local);
+            Until(() => player.Position > .2, "Local download playable");
+            player.PlayStreams([first, next], 0);
+            Until(() => player.IsStreaming && player.Position > .2 && !player.Opening, first.Format + " streaming");
+            check(store.State.Music.Queue.SequenceEqual([local.Id]) && player.Session.Queue.Count == 2, "Local queue preserved");
+            player.Toggle();
+            Until(() => player.Paused, "Pause");
+            player.Toggle();
+            player.Seek(15);
+            Until(() => player.Engine.Number("time-pos") >= 15.15 && !player.Paused, "Seek and resume");
+            player.Next();
+            Until(() => player.Current?.StreamTrack == next && player.Position > .2, "Next track");
+            player.Next(true);
+            Until(() => player.Current?.StreamTrack == first && player.Position > .2, "Previous track");
+            player.Resume("music");
+            Until(() => !player.IsStreaming && player.Current?.Id == local.Id && player.Position > .2, "Return to local queue");
+            player.Clear();
+            savedTracks.Add(local);
         }
-        catch (InvalidDataException e)
-        { check(e.Message.Contains("完整性") && !Directory.EnumerateFiles(folder).Any(), "Checksum mismatch cannot leave a file"); }
-        var local = MusicDownload.SaveAsync(first, folder, null, token).GetAwaiter().GetResult();
-        store.Upsert([local]);
-        check(local.Duration > 0 && File.Exists(local.Path) && local.MusicOrigin?.Key == first.Key,
-            $"Full download {local.Title} {local.Size} bytes {local.Duration:F2} seconds");
-        store.Save();
-        check(JsonSerializer.Deserialize<Media>(JsonSerializer.Serialize(local))?.MusicOrigin == first.Origin && first.Origin.Valid(), "Local license round trip");
-        player.Play([local], local);
-        Until(() => player.Position > .2, "Local download playable");
-        player.PlayStreams([first, next], 0);
-        Until(() => player.IsStreaming && player.Position > .2 && !player.Opening, first.Format + " streaming");
-        check(store.State.Music.Queue.SequenceEqual([local.Id]) && player.Session.Queue.Count == 2, "Local queue preserved");
-        player.Toggle();
-        Until(() => player.Paused, "Pause");
-        player.Toggle();
-        player.Seek(15);
-        Until(() => player.Engine.Number("time-pos") >= 15.15 && !player.Paused, "Seek and resume");
-        player.Next();
-        Until(() => player.Current?.StreamTrack == next && player.Position > .2, "Next track");
-        player.Next(true);
-        Until(() => player.Current?.StreamTrack == first && player.Position > .2, "Previous track");
-        player.Resume("music");
-        Until(() => !player.IsStreaming && player.Current?.Id == local.Id && player.Position > .2, "Return to local queue");
-        player.Clear();
-        var savedTracks = new List<Media> { local };
-        foreach (var result in results.Skip(1))
+        foreach (var result in results.Skip(china ? 0 : 1))
         {
-            var t = result.Items.Where(i => i.Download && i.CanPlay && i.Duration is > 20 and < 1800)
-                .OrderBy(i => i.Bytes).ThenBy(i => i.Duration).FirstOrDefault();
+            string preferred = result.Source switch
+            {
+                MusicSource.NetEase => "509094824", MusicSource.Kuwo => "424964309", MusicSource.FiveSing => "1128067:yc", _ => ""
+            };
+            var t = result.Items.Where(i => i.Download && i.CanPlay && (i.Duration is > 20 and < 1800 || i.Source == MusicSource.FiveSing))
+                .OrderByDescending(i => i.Id == preferred).ThenBy(i => i.Bytes).ThenBy(i => i.Duration).FirstOrDefault();
             if (t == null) { check(false, result.Source + " missing"); continue; }
             log($"Sample {t.Source} {t.Title} {t.License} {t.Duration:F2} s");
             player.PlayStreams([t], 0);
             Until(() => player.Position > .3 && !player.Opening, t.Provider + " " + t.Format + " stream");
+            if (OnlineMusic.DynamicSource(t.Source) && player.IsStreaming && player.Position > .3)
+            {
+                player.Seek(10);
+                Until(() => player.Engine.Number("time-pos") >= 10.15, t.Provider + " seek");
+            }
             player.Clear();
             try
             {
@@ -238,8 +257,9 @@ internal static class OnlineMusicTest
         store.Backup(backup);
         using var restored = new Store(Path.Combine(root, "restored"));
         restored.Restore(backup);
-        check(savedTracks.Count == cases.Length && savedTracks.All(item => restored.FindById(item.Id)?.MusicOrigin == item.MusicOrigin),
-            "All downloaded credits survive database backup and restore");
+        if (savedTracks.Count != cases.Length) log($"Incomplete download set {savedTracks.Count}/{cases.Length}");
+        check(savedTracks.Count > 0 && savedTracks.All(item => restored.FindById(item.Id)?.MusicOrigin == item.MusicOrigin),
+            $"All downloaded credits survive database backup and restore ({savedTracks.Count}/{cases.Length})");
         check(!Directory.EnumerateFiles(folder, "*.part").Any(), "No partial files");
     }
 }

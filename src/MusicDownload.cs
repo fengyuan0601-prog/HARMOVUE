@@ -45,11 +45,7 @@ internal static class MusicDownload
 
             progress?.Report(new(audio.Position, audio.Length, 0, true));
             cancel.ThrowIfCancellationRequested();
-            var media = new Media { Path = part };
-            bool probed = await Enrichment.Probe(media, cancel).ConfigureAwait(false);
-            cancel.ThrowIfCancellationRequested();
-            if (!probed || media.Kind != "music" || media.Channels <= 0 || media.Rate <= 0)
-                throw new InvalidDataException("音轨校验失败，未保存文件。");
+            var media = await InspectAsync(part, cancel, Enrichment.Probe).ConfigureAwait(false);
             if (MusicDockDownload.IsPreview(audio.ExpectedDuration, media.Duration, audio.Position))
                 throw new InvalidDataException("来源只返回了片段或文件过小，未保存。");
             if (!Complete(audio.ExpectedDuration, media.Duration))
@@ -74,6 +70,24 @@ internal static class MusicDownload
         {
             if (created) File.Delete(part);
         }
+    }
+
+    // Under load FILE_LOADED can precede audio parameters. Give just the
+    // complete local file one fresh decoder session, never a second download.
+    internal static async Task<Media> InspectAsync(string path, CancellationToken cancel,
+        Func<Media, CancellationToken, Task<bool>> probe)
+    {
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            cancel.ThrowIfCancellationRequested();
+            var candidate = new Media { Path = path };
+            bool loaded = await probe(candidate, cancel).ConfigureAwait(false);
+            cancel.ThrowIfCancellationRequested();
+            if (candidate.Kind != "music") throw new InvalidDataException("来源返回了非音频文件，未保存。");
+            if (loaded && candidate.Channels > 0 && candidate.Rate > 0 && double.IsFinite(candidate.Duration) && candidate.Duration > 0)
+                return candidate;
+        }
+        throw new InvalidDataException("未能确认音轨和时长，未保存文件。");
     }
 
     internal static bool Complete(double expected, double actual)
@@ -119,13 +133,15 @@ internal static class MusicDownload
 }
 
 internal sealed record MusicOrigin(string Source, string Page, string License, string Key, string LicenseUrl = "",
-    string Title = "", string Author = "", string Collection = "")
+    string Title = "", string Author = "", string Collection = "", string Uploader = "")
 {
     internal bool Valid()
     {
         if (Key is not { Length: > 0 and <= 256 } || Page is not { Length: > 0 and <= 1500 } ||
             Author is not { Length: <= 2048 } || Title is not { Length: > 0 and <= 200 } ||
             Collection is not { Length: <= 200 } || string.IsNullOrEmpty(License) || LicenseUrl is not { Length: <= 256 }) return false;
+        if (Uploader is not { Length: <= 200 } || Uploader != "" && !Key.StartsWith("FiveSing:", StringComparison.Ordinal)) return false;
+        if (OnlineMusic.DynamicOrigin(this)) return true;
         if (Key.StartsWith("Audius:", StringComparison.Ordinal))
             return Source == OnlineMusic.Name(MusicSource.Audius) && License == OnlineMusic.ArtistDownload && LicenseUrl == ""
                 && !string.IsNullOrWhiteSpace(Author) && OnlineMusic.AudiusId(Key[7..])
@@ -164,6 +180,6 @@ internal sealed record MusicOrigin(string Source, string Page, string License, s
 
     internal string Attribution() => string.Join(Environment.NewLine, new[]
     {
-        Title, Author, Collection, Source, Page, License, LicenseUrl
+        Title, Author, Collection, Uploader == "" ? "" : "上传者 " + Uploader, Source, Page, License, LicenseUrl
     }.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct());
 }

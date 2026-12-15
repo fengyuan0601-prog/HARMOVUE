@@ -10,7 +10,7 @@ HARMOVUE 是单进程的 .NET 10 WinForms 应用（`src/`，单个 `LocalMedia` 
 | 资料库 | `Domain.cs`（`Store`、`Media`、`AppState`）、`Store.*.cs` | SQLite 持久化、备份/恢复、重定位、失效记录清理、歌词存储 |
 | 扫描与监听 | `Domain.cs`（`Scanner`）、`DirectoryMonitor.cs`、`MediaText.cs`、`WavPackInfo.cs` | 枚举媒体目录、读取标签（TagLib）、解析 CUE/M3U、合并文件系统变更 |
 | 播放服务 | `Playback.cs`、`Playback.Queue.cs`、`Playback.Subtitles.cs`、`Mpv.CueLoadGuard.cs`、`NativeWarmup.cs` | libmpv P/Invoke 封装（`Mpv`）、音乐与视频两份队列和会话、字幕、无缝切换 |
-| 在线音乐 | `OnlineMusic.cs`、`MusicSources.cs`、`ArtistCatalogs.cs`、`MusicHttp.cs`、`MusicAudio.cs`、`Mpv.MusicStream.cs`、`MusicDownload.cs`、`MusicDockDownload.cs` | [曲库查询](ONLINE_MUSIC.md)、来源许可筛选、应用内音频读取、临时播放队列和原始文件下载 |
+| 在线音乐 | `OnlineMusic.cs`、`MusicSources.cs`、`MusicDockSources.cs`、`KuwoMusic.cs`、`FiveSingMusic.cs`、`ArtistCatalogs.cs`、`MusicHttp.cs`、`MusicAudio.cs`、`Mpv.MusicStream.cs`、`MusicDownload.cs`、`MusicDockDownload.cs` | [曲库查询](ONLINE_MUSIC.md)、来源与权限筛选、临时地址解析、应用内音频读取、临时播放队列和文件下载 |
 | 在线音乐界面 | `MainWindow.OnlineMusic.cs`、`MainWindow.MusicRights.cs`、`OnlineTrackGrid.cs`、`MusicPosters.cs`、`OnlineCovers.cs` | 聚合搜索和筛选、下载进度、应用内来源与署名、开源声明、自绘封面与会话封面 |
 | 媒体补全 | `Enrichment.cs`、`ArtworkCache.cs`、`ArtworkProviders.cs`、`MediaCache.cs`、`OnlineLyrics.cs` | 探测时长与轨道、缩略图、在线封面（默认关闭）与本地缓存、手动歌词搜索 |
 | 界面 | `MainWindow*.cs`、`LibraryViews.cs`、`VirtualMediaShelf*.cs`、`Ui*.cs`、`GlassCanvas.cs` 等 | 主窗口与各页面、深浅主题与玻璃材质、迷你播放器、桌面歌词 |

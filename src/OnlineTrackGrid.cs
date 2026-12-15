@@ -28,6 +28,7 @@ internal sealed class OnlineTrackGrid : GlassDataGridView
     internal Func<OnlineTrack, DownloadJob?> Job = _ => null;
     internal IReadOnlyList<OnlineTrack> Items = [];
     internal string? Playing;
+    internal double PlayingDuration;
     internal Func<OnlineTrack, Bitmap?> AlbumCover = _ => null;
     internal bool InDownloads, Paused, Buffering;
     int hoverRow = -1, hoverCol = -1;
@@ -71,10 +72,12 @@ internal sealed class OnlineTrackGrid : GlassDataGridView
             {
                 Part.Track => t.Label + (t.Album != "" ? "\n" + t.Album : ""),
                 Part.Source => t.Credit,
+                Part.Play when !t.CanPlay && Job(t)?.Local == null && t.Availability != "" => t.Availability,
                 Part.Play => Label(t, Part.Play) + " · " + t.Title,
                 Part.Download when Job(t)?.Local != null => "打开所在文件夹",
+                Part.Download when !t.Download && t.Availability != "" => t.Availability,
                 Part.Download => Job(t)?.Failure ?? (!t.Download ? "这首歌未开放下载" : Job(t)?.Active == true
-                    ? Label(t, Part.Download) : "下载 " + t.SaveFormat + " 原文件"),
+                    ? Label(t, Part.Download) : "下载 " + t.SaveFormat + (OnlineMusic.DynamicSource(t.Source) ? " 音频" : " 原文件")),
                 Part.More => "来源与更多操作",
                 _ => ""
             };
@@ -104,6 +107,14 @@ internal sealed class OnlineTrackGrid : GlassDataGridView
             if ((uint)e.RowIndex < (uint)Items.Count && pressedTrack == Items[e.RowIndex].Key && e.Button == MouseButtons.Left && e.ColumnIndex < (int)Part.Play)
                 Execute?.Invoke(Items[e.RowIndex], Part.Play, Point.Empty);
         };
+        // DataGridView repaints only the keyboard cell when it loses focus.
+        // Our color changes across the entire row, including the action cells.
+        void RepaintSelection(object? sender, EventArgs args)
+        {
+            if (CurrentCell is { RowIndex: >= 0 } cell && cell.RowIndex < RowCount) InvalidateRow(cell.RowIndex);
+        }
+        GotFocus += RepaintSelection;
+        LostFocus += RepaintSelection;
         Resize += (_, _) => SizeColumns();
     }
 
@@ -159,12 +170,13 @@ internal sealed class OnlineTrackGrid : GlassDataGridView
     string Label(OnlineTrack t, Part part)
     {
         var job = Job(t);
+        double duration = job?.Local?.Duration ?? (t.Key == Playing && PlayingDuration > 0 ? PlayingDuration : t.Duration);
         return part switch
         {
             Part.Track => t.Label,
             Part.Source => t.Credit,
             Part.Format => InDownloads && job != null ? job.Detail : t.SaveFormat != t.Format ? $"试听 {t.Format} · 下载 {t.SaveFormat}" : t.Format,
-            Part.Duration => MainWindow.DurationText(t.Duration),
+            Part.Duration => duration > 0 ? MainWindow.DurationText(duration) : "—",
             Part.Play => !t.CanPlay && job?.Local == null ? "不可播" : t.Key != Playing ? "播放" : Buffering ? "连接中" : Paused ? "继续播放" : "暂停",
             Part.Download => job?.Local != null ? (InDownloads ? "定位" : "已下载") : job?.Active == true ? InDownloads ? "取消" : job.Caption
                 : job?.Failure != null ? "重试" : t.Download ? "下载" : t.CanPlay ? "仅播放" : "—",
@@ -246,8 +258,10 @@ internal sealed class OnlineTrackGrid : GlassDataGridView
             var title = new Rectangle(x, area.Top + area.Height / 2 - P(23), area.Right - x - P(12), P(24));
             TextAt(track.Title, title, 10.8f, active ? signal : ink, true);
             string sub = track.ArtistLine == "" ? track.Provider : track.ArtistLine;
-            if (!Columns[(int)Part.Source].Visible) sub = track.Credit + (track.ArtistLine != "" ? "  ·  " + track.ArtistLine : "");
+            if (!Columns[(int)Part.Source].Visible) sub = (OnlineMusic.DynamicSource(track.Source) ? track.Provider : track.Credit) + (track.ArtistLine != "" ? "  ·  " + track.ArtistLine : "");
             else if (track.Album.Length > 0 && track.Album != track.Title && track.Album != track.Provider) sub += "  ·  " + track.Album;
+            if (track.Uploader != "" && track.Uploader.Replace(" ", "") != track.ArtistLine.Replace(" ", ""))
+                sub += "  ·  上传者 " + track.Uploader;
             if (InDownloads && job?.Failure != null) sub = job.Failure;
             title.Offset(0, P(23));
             TextAt(sub, title, 9, dim);
@@ -260,7 +274,7 @@ internal sealed class OnlineTrackGrid : GlassDataGridView
         else if (part == Part.Play)
         {
             string play = Label(track, part);
-            if (play is "不可播" or "连接中") TextAt(play, area, 9, hover ? signal : dim, center: true);
+            if (play is "不可播" or "连接中") TextAt(play, area, 9, dim, center: true);
             else
             {
                 int size = P(35);
@@ -297,7 +311,9 @@ internal sealed class OnlineTrackGrid : GlassDataGridView
             var top = new Rectangle(area.X, area.Y + area.Height / 2 - P(22), area.Width - P(4), P(23));
             TextAt(track.Provider, top, 9.5f, ink);
             top.Offset(0, P(22));
-            TextAt(track.License, top, 8.5f, dim);
+            string note = !InDownloads && track.Availability != "" ? track.Availability
+                : OnlineMusic.DynamicSource(track.Source) ? "平台曲目" : track.License;
+            TextAt(note, top, 8.5f, dim);
         }
         else TextAt(Label(track, part), Rectangle.Inflate(area, -P(3), 0), 9.2f,
             part == Part.Format && track.Format == "FLAC" && !InDownloads ? signal : dim, center: part != Part.Source);

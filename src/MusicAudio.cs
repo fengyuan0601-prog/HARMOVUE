@@ -33,7 +33,7 @@ internal sealed class MusicAudio : IDisposable
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromSeconds(download ? 60 : 24));
-        var target = OnlineMusic.Resolve(track, download);
+        var target = await OnlineMusic.ResolveAsync(track, download, timeout.Token).ConfigureAwait(false);
         var audio = new MusicAudio(track, target, download);
         try
         {
@@ -88,7 +88,8 @@ internal sealed class MusicAudio : IDisposable
         if (MusicDockDownload.LooksLikeError(prefix.AsSpan(0, headLength)))
             throw new InvalidDataException("来源返回了错误页面，请重新搜索。");
         Extension = Detect(prefix.AsSpan(0, headLength));
-        if (headLength < 4096 || !FormatMatches(saving ? track.SaveFormat : track.Format, Extension)) throw new InvalidDataException("音频格式无效或不受支持。");
+        string expected = target.Format != "" ? target.Format : saving ? track.SaveFormat : track.Format;
+        if (headLength < 4096 || !FormatMatches(expected, Extension)) throw new InvalidDataException("音频格式无效或不受支持。");
     }
 
     internal static bool FormatMatches(string expected, string extension) => expected switch

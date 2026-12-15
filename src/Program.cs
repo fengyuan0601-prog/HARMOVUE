@@ -106,8 +106,8 @@ static class Program
             };
             ApplicationConfiguration.Initialize();
             Diagnostics.TraceUi(data, "WinForms ready");
-            if (args.Length == 1 && args[0] is "--test-online-music" or "--test-online-live")
-            { OnlineMusicTest.Run(data, args[0] == "--test-online-live"); return; }
+            if (args.Length == 1 && args[0] is "--test-online-music" or "--test-online-live" or "--test-online-cn")
+            { OnlineMusicTest.Run(data, args[0] == "--test-online-live", args[0] == "--test-online-cn"); return; }
             if (args.Contains("--test-search")) { SearchTest.Run(data); return; }
             if (args.Contains("--test-ui-theme")) { UiThemeTest.Run(data); return; }
             if (args.Length == 3 && args[0] == "--test-process-spectrum") { ProcessSpectrumTest.Run(data, args[1], args[2]); return; }
@@ -168,5 +168,3 @@ static class Program
         finally { Diagnostics.FlushStartupTrace(data); Diagnostics.FlushPlaybackTrace(data); }
     }
 }
-
-

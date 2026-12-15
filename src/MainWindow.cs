@@ -1235,7 +1235,7 @@ public sealed partial class MainWindow : Form
                 && coverRequests.TryGetValue(box, out var active) && ReferenceEquals(active, request))
             {
                 if (image == null && store.FindById(source.Id)?.MusicOrigin is { } origin)
-                    image = GeneratedMusicCover(origin.Key, box);
+                    image = onlineCovers.Get(origin.Key) is { } cached ? new Bitmap(cached) : GeneratedMusicCover(origin.Key, box);
                 Image? old = box.Image;
                 box.Image = image; image = null;
                 old?.Dispose();

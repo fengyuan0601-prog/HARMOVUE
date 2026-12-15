@@ -16,7 +16,8 @@ internal sealed class OnlineCovers : IDisposable
     readonly CancellationTokenSource lifetime = new();
     bool disposed;
 
-    internal Bitmap? Get(OnlineTrack track) => items.GetValueOrDefault(track.Key);
+    internal Bitmap? Get(OnlineTrack track) => Get(track.Key);
+    internal Bitmap? Get(string key) => items.GetValueOrDefault(key);
 
     internal async Task LoadAsync(OnlineTrack track, CancellationToken token)
     {
@@ -56,7 +57,7 @@ internal sealed class OnlineCovers : IDisposable
     {
         using var response = await MusicHttp.SendAsync(source, uri, true, token, artwork: true).ConfigureAwait(false);
         if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentLength > 1024 * 1024
-            || response.Content.Headers.ContentType?.MediaType is not ("image/jpeg" or "image/png")) return null;
+            || response.Content.Headers.ContentType?.MediaType is not ("image/jpeg" or "image/jpg" or "image/png")) return null;
         await response.Content.LoadIntoBufferAsync(1024 * 1024, token).ConfigureAwait(false);
         byte[] bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
         if (ImageHeader.TryReadSize(bytes) is not { Width: > 0 and <= 1600, Height: > 0 and <= 1600 }) return null;

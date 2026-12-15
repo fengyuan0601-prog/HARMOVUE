@@ -4,10 +4,11 @@ HARMOVUE 自有源代码按 GPL-3.0-or-later 发布。以下组件保留自己�
 
 ## 在线音乐
 
-在线音乐的下载功能主要通过整合开源项目实现。映和自有代码按 GPL-3.0-or-later 开源。下载工具代码 `src/MusicDockDownload.cs` 保留 MIT 许可。
+在线音乐的下载功能主要通过整合开源项目实现。映和自有代码按 GPL-3.0-or-later 开源。移植代码 `src/MusicDockDownload.cs`、`src/MusicDockSources.cs`、`src/KuwoMusic.cs` 和 `src/FiveSingMusic.cs` 保留 MIT 许可。
 
 - 上游项目为 [RuiC-MusicDock](https://github.com/HRuiCcc/RuiC-MusicDock)，Copyright (c) 2026 HRuiCcc。对应提交 `c993ebc9f96d41f7ea6086946c2fd70e64575bc4`，附有[上游许可](https://github.com/HRuiCcc/RuiC-MusicDock/blob/c993ebc9f96d41f7ea6086946c2fd70e64575bc4/LICENSE)和[本地许可原文](licenses/RuiC-MusicDock-MIT.txt)。
-- 将 [download.py](https://github.com/HRuiCcc/RuiC-MusicDock/blob/c993ebc9f96d41f7ea6086946c2fd70e64575bc4/musicdock/download.py) 的两秒滑动测速、错误页和短片段检测，以及 [textutils.py](https://github.com/HRuiCcc/RuiC-MusicDock/blob/c993ebc9f96d41f7ea6086946c2fd70e64575bc4/musicdock/textutils.py) 的文件名规范化、UTF-8 长度限制移植为 C#。结合映和的原站许可复核、摘要比对、libmpv 音轨探测、重名保护与 SQLite 记录使用。未引入上游的私有接口、聚合镜像、封面资产、应用标识或音频。
+- 将 [download.py](https://github.com/HRuiCcc/RuiC-MusicDock/blob/c993ebc9f96d41f7ea6086946c2fd70e64575bc4/musicdock/download.py) 的两秒滑动测速、错误页和短片段检测，以及 [textutils.py](https://github.com/HRuiCcc/RuiC-MusicDock/blob/c993ebc9f96d41f7ea6086946c2fd70e64575bc4/musicdock/textutils.py) 的文件名规范化、UTF-8 长度限制移植为 C#。结合映和的原站许可复核、摘要比对、libmpv 音轨探测、重名保护与 SQLite 记录使用。软件包没有附带上游的封面资产、应用标识或音频。
+- 参考[上游曲库模块](https://github.com/HRuiCcc/RuiC-MusicDock/tree/c993ebc9f96d41f7ea6086946c2fd70e64575bc4/musicdock/sources)中的 `netease.py`、`kuwo.py` 和 `fivesing.py` 移植检索、作品标识、音质与音频解析。映和不使用上游的聚合镜像，网易云只请求本平台音频，酷我使用 HTTPS 网页接口，5sing 使用 HTTPS 搜索、作品页和音频解析接口。应用另做下载状态复查、主机限制和整曲校验。
 - 音乐版权归相应权利人，请按来源许可使用。
 
 - 维基共享和互联网档案馆只展示通过许可筛选的条目。录音与作品权利需要分别核对，来源标记可能出错。查看[维基共享指引](https://commons.wikimedia.org/wiki/Commons:Reusing_content_outside_Wikimedia)、[互联网档案馆权利说明](https://archivesupport.zendesk.com/hc/en-us/articles/360014759692-Rights)和具体条目的原始页面。Openverse 用于维基共享搜索回退和 Jamendo 曲目索引。自由音乐档案仅使用互联网档案馆中相应集合中通过筛选的条目。

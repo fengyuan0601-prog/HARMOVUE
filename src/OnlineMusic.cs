@@ -8,12 +8,12 @@ using System.Text.RegularExpressions;
 
 namespace LocalMedia;
 
-internal enum MusicSource { Wikimedia, Audius, CcMixter, Jamendo, FreeMusicArchive, Archive, Incompetech, ScottBuckley }
+internal enum MusicSource { Wikimedia, Audius, CcMixter, Jamendo, FreeMusicArchive, Archive, Incompetech, ScottBuckley, NetEase, Kuwo, FiveSing }
 
 internal sealed record OnlineTrack(MusicSource Source, string Id, string Title, string Artist, string Album,
     double Duration, string Format, bool Download, string Page, string License = "", string Audio = "",
     long Bytes = 0, string Digest = "", bool CanPlay = true, string Artwork = "", string LicenseUrl = "",
-    string OriginalFormat = "", string RecordId = "")
+    string OriginalFormat = "", string RecordId = "", string Availability = "", string Uploader = "")
 {
     internal string Key => $"{Source}:{Id}";
     internal string SaveFormat => OriginalFormat == "" ? Format : OriginalFormat;
@@ -33,17 +33,26 @@ internal sealed record OnlineTrack(MusicSource Source, string Id, string Title, 
             return performer.Length is > 0 and < 48 ? performer : Artist;
         }
     }
-    internal MusicOrigin Origin => new(Provider, Page, License, Key, LicenseUrl, Title, Artist, Album);
+    internal MusicOrigin Origin => new(Provider, Page, License, Key, LicenseUrl, Title, Artist, Album, Uploader);
 }
 
-internal sealed record AudioTarget(Uri Uri, long Bytes = 0, string Digest = "", double Duration = 0);
+internal sealed record AudioTarget(Uri Uri, long Bytes = 0, string Digest = "", double Duration = 0, string Format = "");
 internal sealed record MusicResults(MusicSource Source, List<OnlineTrack> Items, string? Error = null);
 
 internal static partial class OnlineMusic
 {
-    internal static readonly MusicSource[] Sources = Enum.GetValues<MusicSource>();
+    // The first eight are the upstream MusicDock defaults. Keep the numeric
+    // values of existing sources stable and use an explicit presentation order.
+    internal static readonly MusicSource[] Sources =
+    [
+        MusicSource.NetEase, MusicSource.Kuwo, MusicSource.FiveSing, MusicSource.Audius,
+        MusicSource.CcMixter, MusicSource.Wikimedia, MusicSource.Jamendo, MusicSource.FreeMusicArchive
+    ];
+    internal static readonly MusicSource[] AllSources =
+        [.. Sources, MusicSource.Archive, MusicSource.Incompetech, MusicSource.ScottBuckley];
     internal static string Name(MusicSource source) => source switch
     {
+        MusicSource.NetEase => "网易云音乐", MusicSource.Kuwo => "酷我音乐", MusicSource.FiveSing => "5sing",
         MusicSource.Wikimedia => "维基共享", MusicSource.Archive => "互联网档案馆", MusicSource.Audius => "Audius",
         MusicSource.CcMixter => "ccMixter", MusicSource.Jamendo => "Jamendo", MusicSource.FreeMusicArchive => "自由音乐档案",
         MusicSource.Incompetech => "Incompetech", MusicSource.ScottBuckley => "Scott Buckley",
@@ -67,7 +76,7 @@ internal static partial class OnlineMusic
         query = query.Trim();
         if (query.Length is 0 or > 100) return new(source, [], "请输入 1 至 100 个字符");
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-        timer.CancelAfter(TimeSpan.FromSeconds(source == MusicSource.CcMixter ? 22 : 16));
+        timer.CancelAfter(TimeSpan.FromSeconds(source is MusicSource.CcMixter or MusicSource.Kuwo or MusicSource.FiveSing ? 22 : 16));
         var token = timer.Token;
         try
         {
@@ -75,6 +84,9 @@ internal static partial class OnlineMusic
             string q = Uri.EscapeDataString(query);
             IEnumerable<OnlineTrack> hits = source switch
             {
+                MusicSource.NetEase => await NetEaseSearchAsync(query, token).ConfigureAwait(false),
+                MusicSource.Kuwo => await KuwoSearchAsync(query, token).ConfigureAwait(false),
+                MusicSource.FiveSing => await FiveSingSearchAsync(q, token).ConfigureAwait(false),
                 MusicSource.Wikimedia => await CommonsAsync(q, token).ConfigureAwait(false),
                 MusicSource.Audius => await AudiusSearchAsync(q, token).ConfigureAwait(false),
                 MusicSource.Archive or MusicSource.FreeMusicArchive => await ArchiveAsync(source, query, token).ConfigureAwait(false),
@@ -298,10 +310,17 @@ internal static partial class OnlineMusic
     // current record, and never silently substitute a new file or new credit.
     internal static async Task RecheckAsync(OnlineTrack track, CancellationToken cancel)
     {
+        if (DynamicSource(track.Source))
+        {
+            ValidateDynamic(track, true);
+            // These providers issue expiring addresses. Recheck their current
+            // entry and obtain the media in the same operation in OpenAsync.
+            return;
+        }
         _ = Resolve(track, true);
         var source = track.Source;
         using var timer = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-        timer.CancelAfter(TimeSpan.FromSeconds(source == MusicSource.CcMixter ? 22 : 16));
+        timer.CancelAfter(TimeSpan.FromSeconds(source is MusicSource.CcMixter or MusicSource.Kuwo or MusicSource.FiveSing ? 22 : 16));
         List<OnlineTrack>? current = null;
         if (track.Source == MusicSource.Wikimedia && Digits(track.Id))
         {
