@@ -56,7 +56,7 @@ public sealed partial class MainWindow
             var ids = player.Session.Queue;
             if ((uint)e.RowIndex >= (uint)ids.Count) return;
             if (e.ColumnIndex == 0) { e.Value = (e.RowIndex + 1).ToString(); return; }
-            var media = store.FindById(ids[e.RowIndex]);
+            var media = player.QueueItem(e.RowIndex);
             e.Value = e.ColumnIndex switch
             {
                 1 => media?.Title ?? "文件已缺失的记录",
@@ -162,7 +162,7 @@ public sealed partial class MainWindow
         int count = rowSource.Queue.Count;
         using var measurement = UiPerformance.Measure("queue_view_refresh", count: count);
         var table = queueGrid!;
-        queueCountLabel!.Text = (store.State.Active == "video" ? "视频队列" : "音乐队列") + $"  ·  {count:N0} 项";
+        queueCountLabel!.Text = (player.IsStreaming ? "在线队列" : store.State.Active == "video" ? "视频队列" : "音乐队列") + $"  ·  {count:N0} 项";
         if (table.RowCount != count)
         {
             table.CurrentCell = null;

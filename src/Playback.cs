@@ -133,9 +133,8 @@ public sealed partial class Mpv : IDisposable
     }
     // For options that only exist in some libmpv builds (e.g. without Lua).
     void TryOption(string n, string v) => _ = mpv_set_option_string(Handle, n, v);
-    // Every path this app hands to loadfile is a fully qualified file-system
-    // path. Anything else (URLs, protocol prefixes such as "av://", relative
-    // names) would let mpv pick a non-file stream implementation.
+    // Filesystem inputs are always absolute. The only other input is a
+    // capability created internally by the music stream callback.
     internal static bool IsLocalFile(string path) =>
         !string.IsNullOrEmpty(path) && Path.IsPathFullyQualified(path) && !path.Contains("://", StringComparison.Ordinal);
     internal static void RequireLocalFile(string path)
@@ -212,6 +211,7 @@ public sealed partial class Mpv : IDisposable
         if (Handle != 0)
         {
             mpv_terminate_destroy(Handle);
+            GC.KeepAlive(musicProtocol);
             Handle = 0;
         }
     }
@@ -248,7 +248,44 @@ public sealed partial class Playback : IDisposable
     }
     internal void SetEngineOption(string name, double value) => engine?.Set(name, value);
     public Media? Current { get; private set; }
-    public Session Session => store.State.Active == "video" ? store.State.Video : store.State.Music;
+    readonly Session streaming = new();
+    internal bool IsStreaming => Current?.StreamTrack != null;
+    public Session Session => IsStreaming ? streaming : store.State.Active == "video" ? store.State.Video : store.State.Music;
+    internal Media? QueueItem(int index) => IsStreaming
+        ? (uint)index < (uint)nativeQueue.Count ? nativeQueue[index].Media : null
+        : (uint)index < (uint)Session.Queue.Count ? store.FindById(Session.Queue[index]) : null;
+
+    internal void PlayStreams(IReadOnlyList<OnlineTrack> tracks, int index)
+    {
+        if (tracks.Count == 0 || tracks.Any(t => !t.CanPlay)) throw new InvalidOperationException("没有可播放的歌曲。");
+        var entries = tracks.Select(t => new Media
+        {
+            StreamTrack = t, Title = t.Title, Artist = t.ArtistLine, Album = t.Album == "" ? t.Provider : t.Album,
+            Duration = t.Duration, Path = Path.Combine(store.DirectoryPath, "stream", Guid.NewGuid().ToString("N")),
+            FormatNote = t.Credit
+        }).ToArray();
+        PlayAtPrepared(entries, index, false, entries[index].FormatNote);
+    }
+
+    // A stopped stream still owns its in-memory queue. Recovery must never
+    // interpret that queue's index as a position in the saved local library.
+    void StartQueueRow(int index, bool resume = false)
+    {
+        if (!IsStreaming) { StartSession(store.State.Active, resume, logicalIndex: index); return; }
+        if ((uint)index >= (uint)nativeQueue.Count) return;
+        var entries = nativeQueue.Select(entry => entry.Media).ToList();
+        StartQueue(entries, index, false, streaming.History.ToList(), null, false, entries[index].FormatNote);
+    }
+
+    void ReopenCurrent(double position = 0, bool paused = false)
+    {
+        if (IsStreaming)
+        {
+            var entries = nativeQueue.Select(entry => entry.Media).ToList();
+            StartQueue(entries, streaming.Index, false, streaming.History.ToList(), position, paused, Current!.FormatNote);
+        }
+        else StartSession(Current!.Kind, false, position, paused);
+    }
     public bool Paused
     {
         get
@@ -512,7 +549,8 @@ public sealed partial class Playback : IDisposable
         CancelSubtitles();
         SavePosition();
         endTimerHeld = false;
-        var target = selected.Kind == "video" ? store.State.Video : store.State.Music;
+        var target = selected.StreamTrack != null ? streaming : selected.Kind == "video" ? store.State.Video : store.State.Music;
+        if (selected.StreamTrack != null) streaming.Speed = store.State.Music.Speed;
         var savedSession = (Active: store.State.Active, Queue: target.Queue, Index: target.Index, History: target.History);
         string savedError = Error;
         long activationGeneration = playbackGeneration;
@@ -627,7 +665,8 @@ public sealed partial class Playback : IDisposable
         string path = source.Path, cue = source.Cue;
         double start = source.Start;
         double? end = source.End;
-        Mpv.RequireLocalFile(path);
+        if (source.Media.StreamTrack != null) path = Engine.AddStream(source.Media);
+        else Mpv.RequireLocalFile(path);
         string options = "sub-codepage=" + FileOptionValue(SafeCodepage(source.Codepage))
             + ",start=" + FileOptionValue((start + offset).ToString("R", CultureInfo.InvariantCulture));
         if (end.HasValue) options += ",end=" + FileOptionValue(end.Value.ToString("R", CultureInfo.InvariantCulture));
@@ -713,7 +752,8 @@ public sealed partial class Playback : IDisposable
             }
             if (error < 0 && !skippedCue)
             {
-                Error = "文件播放失败，请检查格式、文件完整性或输出设备。内核代码 " + error;
+                Error = IsStreaming && (uint)index < (uint)nativeQueue.Count ? Engine.StreamFailure(nativeQueue[index].Media.Id) ?? "在线播放中断，请重试或更换音源。"
+                    : "文件播放失败，请检查格式、文件完整性或输出设备。内核代码 " + error;
                 Failed?.Invoke(Error);
             }
             if (Engine.EndReason == 0 && !loading && Engine.Get("eof-reached") == "yes" && (StopAtEnd || (!store.State.AutoNext && store.State.Active == "video")))
@@ -741,7 +781,7 @@ public sealed partial class Playback : IDisposable
         CancelPendingSeek();
         Safe(() => Engine.Command("stop"));
         Safe(() => Engine.Set("pause", "yes"));
-        Error = "队列中的文件暂时无法播放。请检查媒体位置后重试。";
+        Error = IsStreaming ? "在线队列暂时无法播放，请检查网络后重试。" : "队列中的文件暂时无法播放。请检查媒体位置后重试。";
         Failed?.Invoke(Error);
         Changed?.Invoke();
     }
@@ -778,7 +818,7 @@ public sealed partial class Playback : IDisposable
     void FileLoaded(int index)
     {
         if (index >= Session.Queue.Count) return;
-        var candidate = store.FindById(Session.Queue[index]);
+        var candidate = QueueItem(index);
         if (candidate == null) return;
 
         // FILE_LOADED identifies the occurrence even when the event is polled
@@ -973,7 +1013,7 @@ public sealed partial class Playback : IDisposable
         }
         if (queueAccessStopped || !loading && Engine.Get("idle-active") == "yes")
         {
-            StartSession(Current.Kind, false);
+            ReopenCurrent();
             return;
         }
         bool nextPaused = loading ? !desiredPaused : Engine.Get("pause") != "yes";
@@ -1019,7 +1059,7 @@ public sealed partial class Playback : IDisposable
             session.History.RemoveAt(session.History.Count - 1);
             try
             {
-                if (dormant) StartSession(store.State.Active, false, logicalIndex: i);
+                if (dormant) StartQueueRow(i);
                 else
                 {
                     navigatingBack = true;
@@ -1054,7 +1094,7 @@ public sealed partial class Playback : IDisposable
         }
         var previousHistory = session.History.ToList();
         if (!back && session.Index >= 0 && session.Index < count) session.History.Add(session.Index);
-        try { StartSession(store.State.Active, false, logicalIndex: next); }
+        try { StartQueueRow(next); }
         catch { session.History = previousHistory; throw; }
     }
     public void AddSubtitle(string path, bool select = true, bool remember = true)
@@ -1082,7 +1122,7 @@ public sealed partial class Playback : IDisposable
         // retain the established queue, its history and the user's pause flag.
         if (Engine.Get("idle-active") == "yes")
         {
-            StartSession(Current.Kind, false, seconds, Engine.Get("pause") == "yes");
+            ReopenCurrent(seconds, Engine.Get("pause") == "yes");
             return;
         }
         if (currentEntry is not long active) return;
@@ -1116,7 +1156,7 @@ public sealed partial class Playback : IDisposable
     {
         var session = m.Kind == "video" ? store.State.Video : store.State.Music;
         int insertion = next ? Math.Clamp(session.Index + 1, 0, session.Queue.Count) : session.Queue.Count;
-        if (Current != null && Current.Kind == m.Kind)
+        if (!IsStreaming && Current != null && Current.Kind == m.Kind)
         {
             ShiftNativeIndices(insertion, 1);
             nativeQueue.Insert(insertion, QueueSource.From(m));

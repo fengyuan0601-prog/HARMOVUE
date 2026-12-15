@@ -154,7 +154,7 @@ public sealed partial class MainWindow
         {
             var entries = new List<MediaRow>();
             for (int index = start; index < Math.Min(session.Queue.Count, start + previewSize); index++)
-                if (store.FindById(session.Queue[index]) is { } item)
+                if (player.QueueItem(index) is { } item)
                     entries.Add(new MediaRow(item, index + 1));
             railQueue.Read = index => entries[index];
             railQueue.RowCount = entries.Count;

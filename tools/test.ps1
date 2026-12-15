@@ -4,7 +4,7 @@
 # Runs the headless regression switches of a built LocalMedia.exe.
 # Each case gets its own fresh LOCALMEDIA_DATA, TEMP and bundle-extract folder
 # below -WorkDirectory, so a personal library is never opened.
-# - Always: --test-search, --test-library-data (no playback kernel needed).
+# - Always: --test-search, --test-online-music, --test-library-data (no playback kernel needed).
 # - When libmpv-2.dll sits beside the application: also
 #   --test-playback-transitions and --test-subtitle-service, which need a short
 #   local video passed with -MediaSample (it is copied, never modified).
@@ -32,6 +32,7 @@ if (Test-Path -LiteralPath $WorkDirectory) { throw 'Choose a fresh test director
 
 $cases = @(
     @{ Name = 'search'; Arguments = @('--test-search'); Log = 'search-test.txt'; Timeout = 180 },
+    @{ Name = 'online-music'; Arguments = @('--test-online-music'); Log = 'online-music-test.txt'; Timeout = 180 },
     @{ Name = 'library-data'; Arguments = @('--test-library-data'); Log = 'library-data-test.txt'; Timeout = 300 }
 )
 $kernel = Test-Path -LiteralPath (Join-Path (Split-Path $Application) 'libmpv-2.dll') -PathType Leaf

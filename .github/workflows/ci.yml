@@ -24,7 +24,7 @@ jobs:
       - name: Compile without bundled playback runtime (PowerShell 7)
         shell: pwsh
         run: ./tools/build.ps1 -SourceOnly -OutputDirectory ./artifacts/app
-      - name: Search and library-data regression checks (Windows PowerShell 5.1)
+      - name: Search, offline music and library-data regression checks (Windows PowerShell 5.1)
         shell: powershell
         run: ./tools/test.ps1 -Application ./artifacts/app/LocalMedia.exe -WorkDirectory ./artifacts/tests
       # Compile check only, never published. No NSIS download is added here:

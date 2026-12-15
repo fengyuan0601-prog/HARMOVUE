@@ -17,11 +17,12 @@ A Windows local music and video player built with C#, WinForms and libmpv. One l
 
 [查看浅色主题实机截图](docs/images/light.png)。图中为历史版本运行的合成测试库。
 
-当前版本：**2.0.0**　·　[发布说明](RELEASE_NOTES.md)　·　[已知问题](docs/KNOWN_ISSUES.md)　·　[验证范围](docs/VALIDATION.md)
+开发版 **2.1.0-dev.1**　·　已发布 **2.0.0**　·　[发布说明](RELEASE_NOTES.md)　·　[已知问题](docs/KNOWN_ISSUES.md)　·　[验证范围](docs/VALIDATION.md)
 
 ## 功能
 
 - 音乐：歌曲、专辑、歌手、文件夹、收藏与歌单；本地歌词、手动下载歌词、封面、音频详情和 CUE 曲目识别。
+- 在线音乐按需搜索，支持在线播放、按许可下载原始音频、核对来源和自动入库。在线曲目用临时队列，不会取代本地队列。
 - 视频：封面与列表、文件夹、分类与集合；观看进度、观看状态、连续播放、字幕、音轨、倍速与全屏。库视图自动隐藏已确认缺失的影片。
 - 播放：使用成熟的 libmpv 内核。浏览页面时继续播放，主动播放另一类内容时切换输出，并保留两类会话。
 - 数据：媒体原件只读；支持离线记录、重新定位、目录关联、数据库备份与恢复。
@@ -107,7 +108,7 @@ Start-Process .\HARMOVUE-2.0.0-win-x64-Setup.exe -ArgumentList '/S' -Wait -PassT
 
 ## 联网行为
 
-HARMOVUE 默认不联网，没有遥测和崩溃上报。只有开启「在线补封面」、手动搜索歌词、开启「检查新版本」或打开项目主页时，才会访问外部服务。主机、触发条件和发出的信息见[联网行为](docs/NETWORK.md)。
+HARMOVUE 默认不联网，没有遥测和崩溃上报。在线音乐由用户主动搜索或选曲触发。其他联网入口包括在线补封面、手动搜索歌词、检查更新和外部链接。主机、触发条件和发出的信息见[联网行为](docs/NETWORK.md)。
 
 ## 使用
 
@@ -138,6 +139,12 @@ cd HARMOVUE
 ## 参与
 
 欢迎通过 [Issues](https://github.com/fengyuan0601-prog/HARMOVUE/issues) 反馈问题，通过 Pull Request 改进代码。提交前阅读[贡献说明](CONTRIBUTING.md)；涉及私密信息或安全问题请先看[安全说明](SECURITY.md)。
+
+## 在线音乐与作品权利
+
+**下载功能主要通过整合开源项目实现。** 映和移植了 HRuiCcc 的 [RuiC-MusicDock](https://github.com/HRuiCcc/RuiC-MusicDock)（[MIT](licenses/RuiC-MusicDock-MIT.txt)）的下载测速、文件命名、错误页与试听片段识别逻辑，结合 libmpv 检查音轨，用 SQLite 保存曲目和来源。映和自有代码采用 [GPL-3.0-or-later](LICENSE)，上游许可和移植范围见[第三方声明](THIRD_PARTY_NOTICES.md)。
+
+录音、词曲和封面仍由各自权利人授权。维基共享与互联网档案馆仅提供符合筛选条件的条目，下载前请核对来源原页的署名、适用许可和用途限制。Audius 只在线收听。其他平台由用户选择在浏览器中打开。详见[使用说明](USAGE.md)和[来源声明](THIRD_PARTY_NOTICES.md)。
 
 ## 许可证
 

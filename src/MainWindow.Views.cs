@@ -169,11 +169,12 @@ public sealed partial class MainWindow
         Item(store.State.DesktopLyrics ? "关闭桌面歌词" : "显示桌面歌词", ToggleDesktopLyrics);
         if (store.State.DesktopLyrics) Item(store.State.DesktopLyricsLocked ? "解锁桌面歌词" : "锁定桌面歌词", ToggleDesktopLyricsLock);
         Item(TopMost ? "取消窗口置顶" : "窗口置顶", () => { TopMost = !TopMost; });
-        Item("详情", () => ShowMediaDetails(media));
+        if (media.StreamTrack is { } stream) AddOnlineActions(menu, stream);
+        else Item("详情", () => ShowMediaDetails(media));
         Item("选择音轨…", () => ChooseTrack("aid"));
         Item("定时停止…", ChooseStopTimer);
         menu.Items.Add(new ToolStripSeparator());
-        Item("歌词…", () => ShowLyrics(media));
+        if (media.StreamTrack == null) Item("歌词…", () => ShowLyrics(media));
         Item("查看播放队列", () => Navigate("播放队列"));
         UiMenus.DisposeAfterClose(menu, this);
         menu.Show(anchor, new Point(0, anchor.Height));

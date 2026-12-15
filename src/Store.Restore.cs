@@ -76,6 +76,9 @@ public sealed partial class Store
                 if (rows.Read()) throw new InvalidDataException("备份的设置重复。");
             }
             int skipped = ValidateState(state, media.ToDictionary(m => m.Id, StringComparer.Ordinal));
+            // A backup may come from another person or computer. Never inherit
+            // permission to write audio to a directory named by that backup.
+            state.MusicDownloadFolder = "";
             int held = HoldNetworkLocations(media, state);
             return new(media, state, skipped, held);
         }
@@ -181,6 +184,7 @@ public sealed partial class Store
             || !Nonnegative(item.Duration) || !Nonnegative(item.Start) || item.End is double end && (!Nonnegative(end) || end <= item.Start)
             || !Nonnegative(item.Position) || !Nonnegative(item.WatchedSeconds) || !double.IsFinite(item.SubDelay) || !double.IsFinite(item.AudioDelay)
             || item.Rate < 0 || item.Bits < 0 || item.Channels < 0 || item.Width < 0 || item.Height < 0 || item.Size < 0
+            || item.MusicOrigin is { } credit && !credit.Valid()
             || item.DownloadedLyrics is { } lyrics && !lyrics.IsValid()
             || item.LyricsDelayMilliseconds is < -SavedLyrics.MaximumAdjustmentMilliseconds or > SavedLyrics.MaximumAdjustmentMilliseconds
             || item.ExternalSubtitles == null || item.ExternalSubtitles.Count > 256 || item.ExternalSubtitles.Any(path => !ValidPath(path))

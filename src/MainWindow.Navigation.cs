@@ -17,7 +17,7 @@ public sealed partial class MainWindow
     // later (playback preparation, scans) checks it before moving the user.
     int navigationVersion;
 
-    static bool IsBrowsePage(string value) => value is "音乐库" or "视频库" or "收藏" or "首页" or "歌单与集合" or "设置" or "播放队列";
+    static bool IsBrowsePage(string value) => value is "音乐库" or "视频库" or "收藏" or "首页" or "歌单与集合" or "设置" or "播放队列" or "在线音乐";
 
     NavEntry CaptureLocation()
     {
@@ -134,6 +134,7 @@ public sealed partial class MainWindow
         {
             case "正在播放": return; // Updates itself from playback events.
             case "播放队列": if (queuePageHost is { Visible: true }) UpdateQueuePage(); return;
+            case "在线音乐": UpdateOnlineView(); return;
             case "设置": Render(); return; // Restores its own scroll position.
         }
         if (page != "视频库" && pendingAnchor == null) pendingAnchor = CaptureLocation();

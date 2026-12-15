@@ -10,7 +10,7 @@
 #      and that no TODO(release) placeholder is left in the release docs;
 #   3. publishes the payload with tools/build.ps1 (pinned native kernel and
 #      warmup helper) into a fresh folder;
-#   4. runs tools/test.ps1 (all four headless switches, isolated LOCALMEDIA_DATA)
+#   4. runs tools/test.ps1 (all five offline regression groups, isolated LOCALMEDIA_DATA)
 #      and confirms the tests did not change the payload;
 #   5. compiles the official installer with tools/Compile-Installer.ps1;
 #   6. writes the application source zip (git archive) and SHA256SUMS.txt.
@@ -129,7 +129,12 @@ $before = Get-PayloadHashes
 Write-Step 'Running the headless regression switches'
 & (Join-Path $PSScriptRoot 'test.ps1') -Application (Join-Path $payload 'LocalMedia.exe') -WorkDirectory $tests -MediaSample $MediaSample | Out-Host
 $testResults = Get-Content -LiteralPath (Join-Path $tests 'RESULTS.json') -Raw | ConvertFrom-Json
-if (@($testResults.Cases).Count -ne 4) { throw 'Expected four regression switches to run.' }
+$requiredCases = @('search', 'online-music', 'library-data', 'playback-transitions', 'subtitle-service')
+$passedCases = @($testResults.Cases | Where-Object { $_.Passed -eq $true } | ForEach-Object { $_.Name })
+if (@($testResults.Cases).Count -ne $requiredCases.Count -or
+    @($requiredCases | Where-Object { $_ -notin $passedCases }).Count -gt 0) {
+    throw 'Expected all five offline regression groups to pass, including online-music.'
+}
 $after = Get-PayloadHashes
 $changed = @()
 foreach ($key in $(@($before.Keys) + @($after.Keys) | Sort-Object -Unique)) {

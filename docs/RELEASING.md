@@ -25,7 +25,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release.ps1 `
   -OutputDirectory D:\release\HARMOVUE-x.y.z
 ```
 
-脚本依次：检查工作区干净且提交已带或可打 `v<版本>` 标签 → 核对版本号与 `TODO(release)` → 用固定内核与预热 helper 构建到新目录 → 以隔离 `LOCALMEDIA_DATA` 运行四项回归并确认测试未改动载荷 → 编译正式安装包 → 用 `git archive` 生成应用源码 zip → 写 `SHA256SUMS.txt`。
+脚本依次：检查工作区干净且提交已带或可打 `v<版本>` 标签 → 核对版本号与 `TODO(release)` → 用固定内核与预热 helper 构建到新目录 → 以隔离 `LOCALMEDIA_DATA` 运行五组离线回归（搜索、在线音乐离线检查、资料库、播放切换和字幕）并确认测试未改动载荷 → 编译正式安装包 → 用 `git archive` 生成应用源码 zip → 写 `SHA256SUMS.txt`。
 
 输出：
 

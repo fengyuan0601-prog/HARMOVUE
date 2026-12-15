@@ -131,6 +131,7 @@ public sealed partial class MainWindow
         else if (settingsGroup == "关于")
         {
             Row("HARMOVUE", $"版本 {ProductVersionLabel} · IDEORIN", Action("版本信息", AboutBrand));
+            Row("在线音乐", "下载功能整合开源项目，音乐按来源许可使用。", Action("开源与版权", ShowMusicRights, 136));
             Toggle("检查新版本", "默认关闭。开启后每天最多通过 HTTPS 查询一次 GitHub。仅发送应用名称和版本号，不上传媒体库或个人资料。", store.State.CheckUpdates,
                 value => { store.State.CheckUpdates = value; if (value && IsHandleCreated) BeginInvoke(() => CheckForUpdate(force: true)); });
         }
@@ -287,6 +288,11 @@ public sealed partial class MainWindow
         using var dialog = new OpenFileDialog { Filter = "数据库备份|*.db", InitialDirectory = store.DirectoryPath };
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         if (!ConfirmDestructive("恢复备份", $"用“{Path.GetFileName(dialog.FileName)}”替换当前的媒体库、歌单、收藏、进度和设置？\n\n当前播放会停止。恢复前的数据会自动另存一份，之后可以用“恢复备份”选择它来撤销。", "恢复")) return;
+        if (ActiveTransfers > 0)
+        {
+            ShowNotice(OnlinePage, "请先完成或取消音乐下载，再恢复资料库。", NoticeLevel.Info);
+            return;
+        }
         restoringLibrary = true;
         try
         {
@@ -301,6 +307,7 @@ public sealed partial class MainWindow
             restoreWork = work;
             int skippedReferences = await work;
             if (shuttingDown) return;
+            downloads.Clear();
             ResetBrowser(); RefreshQueue();
             player.ApplySettings(); artwork.SetEnabled(store.State.ArtworkEnabled); volume.Value = Math.Clamp(store.State.Volume, 0, 100); UpdateWatchers(); ApplyAppearance();
             string snapshot = store.LastRestoreSnapshot is { } saved ? $"恢复前的数据已保存为 {Path.GetFileName(saved)}（数据位置文件夹内）。" : "";

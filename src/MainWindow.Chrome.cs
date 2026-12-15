@@ -78,6 +78,7 @@ public sealed partial class MainWindow
             button.Click += (_, _) => Navigate(route); tips.SetToolTip(button, route); navigationButtons.Add(button); nav.Controls.Add(button);
         }
         Route("音乐库", "音乐", UiTheme.Music); Route("视频库", "视频", UiTheme.Video);
+        Route("在线音乐", "在线", "\uE753");
         Route("歌单与集合", "歌单", UiTheme.Library); Route("收藏", "收藏", UiTheme.Favorite);
         Route("设置", "设置", UiTheme.Settings);
         nav.Resize += (_, _) => LayoutNavigation();
@@ -86,13 +87,18 @@ public sealed partial class MainWindow
         search.BorderStyle = BorderStyle.None; search.BackColor = UiTheme.Surface; search.ForeColor = UiTheme.Ink; search.PlaceholderText = "搜索"; search.AccessibleName = "搜索音乐与视频";
         tips.SetToolTip(search, "搜索音乐、视频或文件 · 支持拼音 · Ctrl+F");
         searchShell.Controls.Add(search);
+        BuildOnlineSearch();
         searchClear = new UiButton { Text = "清除搜索", AccessibleName = "清除搜索", IconOnly = true, Glyph = "", Style = UiButtonStyle.Quiet, Visible = false, TabStop = false };
-        searchClear.Click += (_, _) => { ClearSearch(); search.Focus(); };
+        searchClear.Click += (_, _) =>
+        {
+            if (page == "在线音乐") { ResetOnlineSearch(); onlineQuery.Focus(); }
+            else { ClearSearch(); search.Focus(); }
+        };
         tips.SetToolTip(searchClear, "清除搜索 · Esc");
         searchShell.Controls.Add(searchClear);
         search.TextChanged += (_, _) => { bool show = search.Text.Length > 0; if (searchClear.Visible != show) { searchClear.Visible = show; LayoutSearch(); } };
         searchShell.Cursor = Cursors.Hand;
-        searchShell.Click += (_, _) => { searchExpanded = true; LayoutChrome(); search.Focus(); };
+        searchShell.Click += (_, _) => { searchExpanded = true; LayoutChrome(); HeaderSearch.Focus(); };
         search.LostFocus += (_, _) => { if (search.Text.Length == 0) { searchExpanded = false; LayoutChrome(); } };
         searchShell.Paint += (_, e) => UiTheme.Glyph(e.Graphics, UiTheme.Search, new Rectangle((int)(11 * DeviceDpi / 96f), 0, (int)(24 * DeviceDpi / 96f), searchShell.Height), UiTheme.Muted, 11);
         searchShell.Resize += (_, _) => LayoutSearch();
@@ -100,7 +106,7 @@ public sealed partial class MainWindow
         pageDescription.Font = OwnedFont(9);
         toolbar.Controls.Add(searchShell); toolbar.Controls.Add(pageHeading); toolbar.Controls.Add(pageDescription);
         addMediaButton = new UiButton { Text = "导入", Glyph = UiTheme.Add, AccessibleName = "打开文件或添加媒体目录", Style = UiButtonStyle.Primary, Font = OwnedFont(9.5f), Width = 88, Height = 40 };
-        addMediaButton.Click += (_, _) => ShowAddMediaMenu(); toolbar.Controls.Add(addMediaButton);
+        addMediaButton.Click += (_, _) => { if (page == "在线音乐") SubmitOnlineSearch(); else ShowAddMediaMenu(); }; toolbar.Controls.Add(addMediaButton);
         toolbar.Resize += (_, _) => LayoutHeader();
         status.ForeColor = UiTheme.Muted; status.Font = OwnedFont(8); status.Height = 20; status.Padding = new Padding(44, 0, 20, 0); status.Visible = false;
         status.TextChanged += (_, _) => { messageUntil = DateTime.Now.AddSeconds(8); status.Visible = !string.IsNullOrEmpty(status.Text); UiAccessibility.Announce(status, status.Text); };
@@ -136,7 +142,8 @@ public sealed partial class MainWindow
     {
         float s = dpiReady ? dpiFactor : 1;
         int clear = searchClear is { Visible: true } ? (int)(30 * s) : 0;
-        search.SetBounds((int)(42 * s), Math.Max(1, (searchShell.Height - search.PreferredHeight) / 2), Math.Max(30, searchShell.Width - (int)(56 * s) - clear), search.PreferredHeight);
+        var box = HeaderSearch;
+        box.SetBounds((int)(42 * s), Math.Max(1, (searchShell.Height - box.PreferredHeight) / 2), Math.Max(30, searchShell.Width - (int)(56 * s) - clear), search.PreferredHeight);
         searchClear?.SetBounds(searchShell.Width - (int)(34 * s), (searchShell.Height - (int)(28 * s)) / 2, (int)(28 * s), (int)(28 * s));
     }
     void LayoutHeader()
@@ -145,6 +152,7 @@ public sealed partial class MainWindow
         float s = dpiReady ? dpiFactor : 1;
         int P(float n) => (int)(n * s);
         int width = toolbar.ClientSize.Width;
+        LayoutOnlineSearch(width, s);
         searchShell.SetBounds(Math.Max(P(186), width - searchShell.Width - P(132)), P(28), searchShell.Width, P(40));
         addMediaButton.SetBounds(width - P(120), P(28), P(88), P(40));
         pageHeading.SetBounds(P(32), P(20) + headingOffset, Math.Max(P(120), searchShell.Left - P(48)), P(41));
@@ -157,8 +165,9 @@ public sealed partial class MainWindow
         int P(float n) => (int)(n * scale);
         for (int index = 0; index < navigationButtons.Count; index++)
         {
-            int top = index == 4 ? Math.Max(P(379), nav.ClientSize.Height - P(92)) : P(82 + index * 72 + (index >= 2 ? 8 : 0));
-            navigationButtons[index].SetBounds(P(21), top, P(64), P(66));
+            int slot = Math.Clamp((nav.ClientSize.Height - P(170)) / 5, P(48), P(72));
+            int top = index == navigationButtons.Count - 1 ? Math.Max(P(82) + 5 * slot, nav.ClientSize.Height - P(92)) : P(82) + index * slot;
+            navigationButtons[index].SetBounds(P(21), top, P(64), Math.Min(P(66), slot));
         }
     }
     void LayoutChrome()
@@ -170,9 +179,6 @@ public sealed partial class MainWindow
         nav.Width = P(96);
         toolbar.Height = P(104);
         LayoutNavigation();
-        bool searching = searchExpanded || search.Text.Length > 0 || main.ClientSize.Width >= P(760);
-        search.Visible = searching;
-        searchShell.Width = P(searching ? main.ClientSize.Width < P(640) ? 170 : 228 : 44);
         playerBar.Floating = !immersiveVideo;
         if (!immersiveVideo) playerBar.Height = P(88);
         LayoutQueueDrawer();
@@ -245,7 +251,8 @@ public sealed partial class MainWindow
         menu.Items.Add(repeat);
         if (player.Current is { Kind: "music" } current)
         {
-            menu.Items.Add("歌词搜索与校准…", null, (_, _) => ShowLyrics(current));
+            if (current.StreamTrack is { } stream) AddOnlineActions(menu, stream);
+            else menu.Items.Add("歌词搜索与校准…", null, (_, _) => ShowLyrics(current));
             menu.Items.Add("打开或关闭桌面歌词", null, (_, _) => ToggleDesktopLyrics());
             menu.Items.Add("迷你播放器", null, (_, _) => MiniWindow());
         }

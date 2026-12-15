@@ -36,6 +36,7 @@ public sealed partial class Playback
 
     void ResetNativeQueue(IEnumerable<Media> queue)
     {
+        engine?.ResetStreams();
         nativeQueue.Clear(); nativeQueue.AddRange(queue.Select(QueueSource.From));
         nativeOrder.Clear(); logicalEntries.Clear(); nativeOccurrences.Clear();
         nativeAliases.Clear(); stagedEndedIndex = null; relinkedCurrentIndex = null; resumeOffsetIndex = null;
@@ -123,7 +124,7 @@ public sealed partial class Playback
             // The queue page shows the saved queue before any native session
             // exists. A row selection starts that session at the chosen row.
             if (logical < 0 || logical >= Session.Queue.Count) return;
-            StartSession(store.State.Active, logical == Session.Index && Current == null, logicalIndex: logical);
+            StartQueueRow(logical, logical == Session.Index && Current == null);
             return;
         }
         if (logical < 0 || logical >= nativeQueue.Count)

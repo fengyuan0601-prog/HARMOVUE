@@ -221,19 +221,21 @@ public sealed partial class MainWindow : Form
                 Step(gpuWarmup.Dispose);
                 Step(() => nativeWarmup?.Dispose());
                 shuttingDown = true;
+                Step(CancelOnlineWork);
                 Step(artwork.Dispose); Step(CancelPendingPlayback); Step(() => openingFiles?.Cancel()); Step(watcher.Dispose); Step(tray.Dispose); Step(CancelScans); Step(CancelVideoFileCheck);
             }
-            if (!sessionEnding && (scan != null || restoreWork != null) && !waitedForBackgroundWork)
+            if (!sessionEnding && (scan != null || restoreWork != null || ActiveTransfers > 0) && !waitedForBackgroundWork)
             {
                 e.Cancel = true; waitedForBackgroundWork = true;
                 main.Enabled = nav.Enabled = playerBar.Enabled = false;
                 messageUntil = DateTime.MaxValue;
-                status.Text = restoreWork != null ? "正在完成资料恢复后退出…" : "正在等待当前磁盘读取结束…";
+                status.Text = restoreWork != null ? "正在完成资料恢复后退出…" : ActiveTransfers > 0 ? "正在取消下载…" : "正在等待当前磁盘读取结束…";
                 status.Visible = true;
                 // A restore is a local database copy and must finish. A scan was
                 // cancelled; give a stalled network read a few seconds, no more.
                 try
                 {
+                    if (ActiveTransfers > 0) await FinishOnlineWorkAsync();
                     if (restoreWork != null) await restoreWork;
                     if (scanCompletion != null) await Task.WhenAny(scanCompletion, Task.Delay(TimeSpan.FromSeconds(5)));
                 }
@@ -366,6 +368,7 @@ public sealed partial class MainWindow : Form
     {
         // Keep the one virtual table/its HWND between browse pages. Destroying
         // it per navigation also disconnects every materialized UIA cell.
+        if (ReferenceEquals(c, onlineHost)) { c.Visible = false; return; }
         if (ReferenceEquals(c, queuePageHost)) return;
         if (ReferenceEquals(c, settingsTabs)) { if (page != "设置") { c.Visible = false; settingsThemeChoices.Clear(); } return; }
         if (ReferenceEquals(c, homeTabs)) { if (page != "首页") c.Visible = false; return; }
@@ -418,7 +421,7 @@ public sealed partial class MainWindow : Form
         string previousTitle = pageHeading.Text;
         pageHeading.Text = title switch { "音乐库" => "音乐", "视频库" => "视频", "正在播放" => player?.Current?.Kind == "video" ? "正在观看" : player?.Current == null ? "正在播放" : "正在聆听", _ => title };
         bool libraryTitle = title is "音乐库" or "视频库";
-        pageDescription.Visible = libraryTitle || title == "搜索结果";
+        pageDescription.Visible = libraryTitle || title is "搜索结果" or "在线音乐";
         if (libraryTitle)
         {
             bool music = title == "音乐库";
@@ -485,7 +488,7 @@ public sealed partial class MainWindow : Form
         foreach (var item in navigationButtons)
         {
             string route = item.AccessibleName ?? item.Text;
-            item.Selected = route == page || page is "正在播放" or "播放队列" && route == (player.Current?.Kind == "video" ? "视频库" : "音乐库");
+            item.Selected = route == page || page is "正在播放" or "播放队列" && route == (player.IsStreaming ? "在线音乐" : player.Current?.Kind == "video" ? "视频库" : "音乐库");
         }
         thumbs.Cancel();
         thumbs.Dispose();
@@ -520,7 +523,9 @@ public sealed partial class MainWindow : Form
             "设置" => "原媒体只读 · 歌词按需联网",
             _ => "浏览页面不会中断播放"
         });
-        if (page == "设置")
+        if (page == "在线音乐")
+            BuildOnlinePage();
+        else if (page == "设置")
             Settings();
         else if (page == "正在播放")
             NowPlaying();
@@ -900,6 +905,12 @@ public sealed partial class MainWindow : Form
     {
         var menu = new ContextMenuStrip { BackColor = UiTheme.Surface, ForeColor = UiTheme.Ink };
         void Item(string text, Action a) => menu.Items.Add(text, null, (_, _) => Try(a));
+        if (m.StreamTrack is { } online)
+        {
+            AddOnlineActions(menu, online);
+            return menu;
+        }
+        if (m.MusicOrigin is { } origin) AddMusicOrigin(menu, origin);
         Item("从头播放", () => Play(m, false));
         Item("继续播放", () => Play(m, true));
         Item("下一首播放", () => Transport(() => player.Append(m, true), requiresEngine: false));
@@ -1182,10 +1193,22 @@ public sealed partial class MainWindow : Form
         graphics.DrawImage(source, 0, 0, image.Width, image.Height);
         return image;
     }
+    Bitmap GeneratedMusicCover(string key, PictureBox box) => MusicPosters.Cover(key,
+        ReferenceEquals(box, footerCover) || ReferenceEquals(box, musicMiniCover) ? Math.Clamp(box.Width, 80, 240) : 800);
+
     void LoadCover(Media m, PictureBox box, Action? completed = null)
     {
         using var measurement = UiPerformance.Measure("load_cover_schedule", m.Kind);
         if (shuttingDown || box.IsDisposed) return;
+        if (m.StreamTrack is { } song)
+        {
+            if (coverRequests.TryGetValue(box, out var prior)) prior.Cancel();
+            shownCovers.Remove(box);
+            box.Image?.Dispose();
+            box.Image = onlineCovers.Get(song) is { } cover ? new Bitmap(cover) : GeneratedMusicCover(song.Key, box);
+            completed?.Invoke();
+            return;
+        }
         // Snapshot only the data needed for image I/O; no Media or Control is
         // accessed by the worker. A footer request survives browse-page changes.
         var source = CoverSource.From(m, store.DirectoryPath);
@@ -1211,6 +1234,8 @@ public sealed partial class MainWindow : Form
                 && (!ReferenceEquals(box, footerCover) || footerMediaId == source.Id)
                 && coverRequests.TryGetValue(box, out var active) && ReferenceEquals(active, request))
             {
+                if (image == null && store.FindById(source.Id)?.MusicOrigin is { } origin)
+                    image = GeneratedMusicCover(origin.Key, box);
                 Image? old = box.Image;
                 box.Image = image; image = null;
                 old?.Dispose();
@@ -1275,6 +1300,7 @@ public sealed partial class MainWindow : Form
             RequestVideoFileCheck();
         using (UiPerformance.Measure("playback_tick")) player.Tick();
         using (UiPerformance.Measure("player_chrome")) UpdatePlayerChrome();
+        TickOnlineMusic();
         AutoHideVideoControls();
         using (UiPerformance.Measure("system_integration")) integration?.Update();
         var m = player.Current;
@@ -1294,7 +1320,9 @@ public sealed partial class MainWindow : Form
     static string Time(double s) => SafeValues.Clock(s);
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (keyData == (Keys.Control | Keys.F) && !immersiveVideo) { searchExpanded = true; LayoutChrome(); search.Focus(); search.SelectAll(); return true; }
+        if (keyData == (Keys.Control | Keys.F) && !immersiveVideo) { searchExpanded = true; LayoutChrome(); HeaderSearch.Focus(); HeaderSearch.SelectAll(); return true; }
+        if (page == "在线音乐" && onlineQuery.Focused && keyData == Keys.Escape)
+        { if (onlineQuery.TextLength > 0) ResetOnlineSearch(); else ActiveControl = null; return true; }
         if (keyData == Keys.Escape && videoDetails != null) { CloseVideoDetails(true); return true; }
         // Esc in the search box clears it (and returns to the previous page);
         // a second Esc leaves the box.

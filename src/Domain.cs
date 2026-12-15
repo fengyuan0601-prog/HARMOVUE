@@ -85,6 +85,8 @@ public sealed class Media
     public DateTime Added { get; set => Change(ref field, value); } = DateTime.UtcNow;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool VideoFileMissing { get; set => Change(ref field, value); }
+    [JsonInclude, JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    internal MusicOrigin? MusicOrigin { get; set => Change(ref field, value); }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public SavedLyrics? DownloadedLyrics { get; set => Change(ref field, value); }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -106,6 +108,7 @@ public sealed class Media
     [JsonIgnore] public bool InLibrary => Kind != "video" || !VideoFileMissing;
     // Derived values are evaluated when needed, never while persisting a record.
     // In particular, saving playback progress must not probe every media drive.
+    [JsonIgnore] internal OnlineTrack? StreamTrack { get; init; }
     [JsonIgnore] public bool Online => !NetworkHold && !CueTrackMissing && File.Exists(Path) && (Cue.Length == 0 || File.Exists(Cue));
     [JsonIgnore] public string Key => System.IO.Path.GetFullPath(Path).ToUpperInvariant() + "|" + Cue.ToUpperInvariant() + "|" + Track;
     [JsonIgnore] public string Folder => System.IO.Path.GetDirectoryName(Path) ?? "";
@@ -284,6 +287,7 @@ public sealed class AppState
         return JsonSerializer.Serialize(copy);
     }
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+    public string MusicDownloadFolder { get; set; } = "";
     public bool CleanMusicBackground { get; set; }
     public bool MusicSpectrum { get; set; }
     public int MusicRain { get; set; }
@@ -532,6 +536,7 @@ public sealed partial class Store : IDisposable
     static bool NormalizeLoaded(Media m)
     {
         bool changed = m.DefaultedString || m.ExternalSubtitles == null || m.Bookmarks == null;
+        if (m.MusicOrigin is { } credit && !credit.Valid()) { m.MusicOrigin = null; changed = true; }
         if (!SafeValues.IsCodepage(m.SubCodepage)) { m.SubCodepage = "auto"; changed = true; }
         if (!SafeValues.IsTrackChoice(m.Audio)) { m.Audio = "auto"; changed = true; }
         if (!SafeValues.IsTrackChoice(m.Subtitle)) { m.Subtitle = "auto"; changed = true; }
@@ -925,6 +930,13 @@ public sealed partial class Store : IDisposable
                     if (ReferenceEquals(old, m)) continue;
                     Remember(index);
                     bool segmentChanged = old.Cue.Length != 0 && (old.Start != m.Start || old.End != m.End);
+                    // A watcher can observe a completed file just before the
+                    // download finishes registering its credit. A replacement
+                    // file at the same path must not inherit that credit.
+                    if (m.MusicOrigin != null || old.MusicOrigin != null &&
+                        (m.Size != old.Size || m.ModifiedUtc != old.ModifiedUtc ||
+                         m.SourceKey != null && old.SourceKey != null && m.SourceKey != old.SourceKey))
+                        old.MusicOrigin = m.MusicOrigin;
                     old.ApplyScanFields(m);
                     old.CueDeclaredPath = m.CueDeclaredPath;
                     if (segmentChanged)
@@ -967,6 +979,7 @@ public sealed partial class Store : IDisposable
                 foreach (var snapshot in snapshots)
                 {
                     var item = items[snapshot.Key]; item.ApplyScanFields(snapshot.Value);
+                    item.MusicOrigin = snapshot.Value.MusicOrigin;
                     item.CueDeclaredPath = snapshot.Value.CueDeclaredPath;
                     item.Position = snapshot.Value.Position; item.WatchedSeconds = snapshot.Value.WatchedSeconds; item.Watch = snapshot.Value.Watch;
                 }

@@ -26,7 +26,7 @@ public sealed partial class MainWindow
     void TogglePlayback()
     {
         if (shuttingDown || restoringLibrary) return;
-        if (player.Current == null || !player.Opening && player.Engine.Get("idle-active") == "yes")
+        if (player.Current == null || !player.IsStreaming && !player.Opening && player.Engine.Get("idle-active") == "yes")
             _ = ResumeWithFeedback(player.Current?.Kind ?? store.State.Active, player.Current == null);
         else Transport(player.Toggle);
     }
@@ -34,7 +34,7 @@ public sealed partial class MainWindow
     void SeekPlayback(double seconds)
     {
         if (shuttingDown || restoringLibrary || player.Current == null) return;
-        if (!player.Opening && player.Engine.Get("idle-active") == "yes")
+        if (!player.IsStreaming && !player.Opening && player.Engine.Get("idle-active") == "yes")
             _ = ResumeWithFeedback(player.Current.Kind, false, seconds, player.Engine.Get("pause") == "yes");
         else Transport(() => player.Seek(seconds));
     }
@@ -67,7 +67,7 @@ public sealed partial class MainWindow
         switch (command)
         {
             case "toggle": TogglePlayback(); break;
-            case "play": if (player.Current == null || player.Engine.Get("idle-active") == "yes") _ = ResumeWithFeedback(player.Current?.Kind ?? store.State.Active); else if (player.Paused) TogglePlayback(); else CancelPendingPlayback(); break;
+            case "play": if (player.IsStreaming && !player.Opening && player.Engine.Get("idle-active") == "yes") TogglePlayback(); else if (player.Current == null || !player.IsStreaming && player.Engine.Get("idle-active") == "yes") _ = ResumeWithFeedback(player.Current?.Kind ?? store.State.Active); else if (player.Paused) TogglePlayback(); else CancelPendingPlayback(); break;
             case "pause": Transport(() => player.SetEngineOption("pause", "yes"), requiresEngine: false); break;
             case "next": Transport(() => player.Next()); break;
             case "previous": Transport(() => player.Next(true)); break;

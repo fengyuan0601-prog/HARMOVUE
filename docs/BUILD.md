@@ -48,6 +48,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1 -SourceOnl
 | 开关 | 何时运行 | 需要 |
 | --- | --- | --- |
 | `--test-search` | 总是 | — |
+| `--test-online-music` | 总是 | 本地合成许可、文件与备份样本，无需联网 |
 | `--test-library-data` | 总是 | — |
 | `--test-playback-transitions` | 应用旁有 `libmpv-2.dll` | `-MediaSample`：约 2 秒、含音视频的本地 .mp4，会被复制，原件不改 |
 | `--test-subtitle-service` | 同上 | 同上 |
@@ -55,6 +56,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1 -SourceOnl
 有内核但不想跑播放测试时加 `-SkipPlayback`。播放测试使用 null 输出，不代表听音、可见画面或冷启动验收。
 
 `LOCALMEDIA_DATA` 环境变量让应用使用指定的资料库目录，仅供开发和测试。不要把它指向个人资料库；未设置时应用使用默认资料库。
+
+如需手动检查公网来源，另建空的 `LOCALMEDIA_DATA` 后单独运行 `LocalMedia.exe --test-online-live`。此项需要固定播放内核和外网，会向三个来源查询公开关键词、测试流式解码、在隔离目录内下载并回放符合许可筛选条件的录音。运行结果保存在 `online-live.txt`，不要分发测试音频。曲库、许可或网络变化都可能使在线测试失败，应先看各来源结果，不能用在线测试替代离线回归。常规构建、回归和 CI 不运行此项。
 
 ## 可选预热辅助程序
 

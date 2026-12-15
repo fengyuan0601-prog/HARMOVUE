@@ -7,6 +7,7 @@ public sealed partial class MainWindow
 {
     ImmersiveLyrics? immersiveLyrics;
     MusicAtmosphere? musicAtmosphere;
+    Action? updateStreamAction;
     Action<Media>? updateImmersiveTrack; Action? layoutImmersiveMusic;
     LyricsContent? activeLyrics;
     string lyricStatus = "";
@@ -22,9 +23,33 @@ public sealed partial class MainWindow
         cover.Disposed += (_, _) => { cover.Image?.Dispose(); cover.ContextMenuStrip?.Dispose(); };
         var title = Caption(media.Title, UiTheme.TypeScale.Heading, bold: true);
         var artist = Caption(media.Artist, 11, UiTheme.Muted);
+        var edit = (UiButton)Button("歌词", () =>
+        {
+            if (media.StreamTrack is { } track)
+            {
+                if (track.Download && JobFor(track) is not ({ Active: true } or { Local: not null }))
+                { StartMusicDownload(track); updateStreamAction?.Invoke(); }
+                else { Navigate(OnlinePage); if (JobFor(track) != null) SetOnlineTab(OnlineTab.Downloads); }
+            }
+            else ShowLyrics(media);
+        }, 82, 34);
+        edit.Style = UiButtonStyle.Quiet;
+        updateStreamAction = () =>
+        {
+            if (edit.IsDisposed) return;
+            edit.Text = media.StreamTrack is not { } song ? "歌词" : !song.Download ? "在线音乐" : JobFor(song) switch
+            {
+                { Active: true } => "下载中",
+                { Local: not null } => "已下载",
+                { Failure: not null } => "重试",
+                _ => "下载"
+            };
+            edit.AccessibleName = media.StreamTrack == null ? "歌词搜索与校准" : edit.Text;
+        };
         updateImmersiveTrack = next =>
         {
             media = next;
+            updateStreamAction();
             lastNowId = next.Id;
             title.Text = next.Title;
             artist.Text = next.Artist;
@@ -40,7 +65,7 @@ public sealed partial class MainWindow
         };
         host.Disposed += (_, _) =>
         {
-            if (ReferenceEquals(musicAtmosphere, host)) { updateImmersiveTrack = null; layoutImmersiveMusic = null; }
+            if (ReferenceEquals(musicAtmosphere, host)) { updateStreamAction = null; updateImmersiveTrack = null; layoutImmersiveMusic = null; }
         };
         var lyrics = new ImmersiveLyrics { Font = OwnedFont(UiTheme.TypeScale.Lyric) };
         immersiveLyrics = lyrics;
@@ -56,9 +81,6 @@ public sealed partial class MainWindow
             if (media.Cue.Length != 0 && !content.TrackRelative && (position < 0 || duration > 0 && position >= duration)) return;
             SeekPlayback(Math.Clamp(position, 0, duration > 0 ? duration : double.MaxValue));
         };
-        var edit = (UiButton)Button("歌词", () => ShowLyrics(media), 82, 34);
-        edit.Style = UiButtonStyle.Quiet;
-        edit.AccessibleName = "歌词搜索与校准";
         UiButton? effects = null;
         effects = IconButton("氛围和频谱", UiTheme.Settings, () => ShowMusicEffects(effects!));
         UiButton? more = null;
@@ -142,6 +164,12 @@ public sealed partial class MainWindow
         request.CancelAfter(TimeSpan.FromSeconds(8));
         lyricsRequest = request;
         lyricKey = (media.Id, media.Path, media.DownloadedLyrics);
+        if (media.StreamTrack is { } track)
+        {
+            lyricsRequest = null;
+            PresentLyrics(null, track.Credit);
+            return;
+        }
         PresentLyrics(null, "正在读取歌词…");
         try
         {

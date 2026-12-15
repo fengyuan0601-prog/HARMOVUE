@@ -691,6 +691,8 @@ internal static class DataSafetyTest
                 _ when type == typeof(DateTime) => DateTime.UnixEpoch,
                 _ when type == typeof(bool) => !(bool)p.GetValue(item)!,
                 _ when type == typeof(TrackHint) => new TrackHint(new string('B', 64), 9, 7),
+                _ when type == typeof(MusicOrigin) => new MusicOrigin("维基共享", "https://commons.wikimedia.org/?curid=1",
+                    "CC BY 4.0", "Wikimedia:1", "https://creativecommons.org/licenses/by/4.0/", "test", "artist"),
                 _ when type == typeof(SavedLyrics) => new SavedLyrics("test", false),
                 _ when type.IsGenericType => Activator.CreateInstance(type)!,
                 _ => Convert.ChangeType(19, type)

@@ -2,6 +2,21 @@
 
 HARMOVUE 自有源代码按 GPL-3.0-or-later 发布。以下组件保留自己的版权及许可；根目录 LICENSE 不重新授权它们。`licenses/` 与 `native/LICENSE.LGPL` 保存已有许可文本，具体二进制还应保留其提供者随附的声明。
 
+## 在线音乐
+
+在线音乐的下载功能主要通过整合开源项目实现。映和自有代码按 GPL-3.0-or-later 开源。下载工具代码 `src/MusicDockDownload.cs` 保留 MIT 许可。
+
+- 上游项目为 [RuiC-MusicDock](https://github.com/HRuiCcc/RuiC-MusicDock)，Copyright (c) 2026 HRuiCcc。对应提交 `c993ebc9f96d41f7ea6086946c2fd70e64575bc4`，附有[上游许可](https://github.com/HRuiCcc/RuiC-MusicDock/blob/c993ebc9f96d41f7ea6086946c2fd70e64575bc4/LICENSE)和[本地许可原文](licenses/RuiC-MusicDock-MIT.txt)。
+- 将 [download.py](https://github.com/HRuiCcc/RuiC-MusicDock/blob/c993ebc9f96d41f7ea6086946c2fd70e64575bc4/musicdock/download.py) 的两秒滑动测速、错误页和短片段检测，以及 [textutils.py](https://github.com/HRuiCcc/RuiC-MusicDock/blob/c993ebc9f96d41f7ea6086946c2fd70e64575bc4/musicdock/textutils.py) 的文件名规范化、UTF-8 长度限制移植为 C#。结合映和的原站许可复核、摘要比对、libmpv 音轨探测、重名保护与 SQLite 记录使用。未引入上游的私有接口、聚合镜像、封面资产、应用标识或音频。
+- 音乐版权归相应权利人，请按来源许可使用。
+
+- 维基共享和互联网档案馆只展示通过许可筛选的条目。录音与作品权利需要分别核对，来源标记可能出错。查看[维基共享指引](https://commons.wikimedia.org/wiki/Commons:Reusing_content_outside_Wikimedia)、[互联网档案馆权利说明](https://archivesupport.zendesk.com/hc/en-us/articles/360014759692-Rights)和具体条目的原始页面。Openverse 仅作维基共享搜索回退索引。
+- 应用提供来源页、作者信息和具体许可入口。CC BY、BY-SA 等条款按作品页执行。CC0 是权利人声明，公有领域标记是来源对状态的说明。请核实所在地区权利状态和计划用途。
+- Audius 音频和封面仅供本次会话在线播放与显示，遵循 [API 条款](https://audius.co/documents/ApiTerms.pdf)及[隐私政策](https://audius.co/legal/privacy-policy)。音频不提供下载，封面不持久保存。
+- 软件和源码包不附带曲库内容。平台名称只用于识别来源，未声明平台合作或背书。
+
+## 运行依赖
+
 | 组件 | 版本或来源 | 许可记录 |
 | --- | --- | --- |
 | .NET / Windows Desktop | SDK 10.0.402，对应运行时 10.0.13 | .NET 开源部分 MIT；分发文件和其他组成见 `dotnet-LICENSE.txt`、`dotnet-ThirdPartyNotices.txt` |
