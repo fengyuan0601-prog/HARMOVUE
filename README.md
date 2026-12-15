@@ -5,9 +5,9 @@
 
 # HARMOVUE
 
-一个同时管理音乐与视频的 Windows 本地播放器。共享搜索、设置和播放服务，分别保留音乐队列与视频队列。
+Windows 音乐与视频播放器。管理本地曲库、歌单和视频进度，也可以在「在线」搜索音乐、试听并按来源许可下载。音乐和视频各自保留播放队列。
 
-A Windows local music and video player built with C#, WinForms and libmpv. One library entry, two independent queues, and local-first media management.
+A Windows music and video player built with C#, WinForms and libmpv. Manage local media with separate music and video queues. Search online, listen and download tracks when the source permits.
 
 [![CI](https://github.com/fengyuan0601-prog/HARMOVUE/actions/workflows/ci.yml/badge.svg)](https://github.com/fengyuan0601-prog/HARMOVUE/actions/workflows/ci.yml)
 [![License: GPL v3+](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
@@ -17,7 +17,7 @@ A Windows local music and video player built with C#, WinForms and libmpv. One l
 
 [查看浅色主题实机截图](docs/images/light.png)。图中为历史版本运行的合成测试库。
 
-开发版 **2.1.0-dev.3**　·　已发布 **2.0.0**　·　[发布说明](RELEASE_NOTES.md)　·　[已知问题](docs/KNOWN_ISSUES.md)　·　[验证范围](docs/VALIDATION.md)
+当前版本：**2.1.0**　·　[发布说明](RELEASE_NOTES.md)　·　[已知问题](docs/KNOWN_ISSUES.md)　·　[验证范围](docs/VALIDATION.md)
 
 ## 功能
 
@@ -41,7 +41,7 @@ A Windows local music and video player built with C#, WinForms and libmpv. One l
 在 [GitHub Release](https://github.com/fengyuan0601-prog/HARMOVUE/releases/latest) 下载 `HARMOVUE-<版本>-win-x64-Setup.exe`，用同页的 `SHA256SUMS.txt` 核对下载文件：
 
 ```powershell
-Get-FileHash .\HARMOVUE-2.0.0-win-x64-Setup.exe -Algorithm SHA256
+Get-FileHash .\HARMOVUE-2.1.0-win-x64-Setup.exe -Algorithm SHA256
 ```
 
 安装包目前**没有代码签名**。首次运行时 Windows SmartScreen 可能提示“Windows 已保护你的电脑”。核对 SHA256 与 Release 页一致后，可点“更多信息”→“仍要运行”。请只从上面的 GitHub Release 页面下载。
@@ -60,7 +60,7 @@ Get-FileHash .\HARMOVUE-2.0.0-win-x64-Setup.exe -Algorithm SHA256
 | `/ALLOWDOWNGRADE` | 静默安装时允许覆盖更新的已安装版本 |
 
 ```powershell
-Start-Process .\HARMOVUE-2.0.0-win-x64-Setup.exe -ArgumentList '/S' -Wait -PassThru | Select-Object ExitCode
+Start-Process .\HARMOVUE-2.1.0-win-x64-Setup.exe -ArgumentList '/S' -Wait -PassThru | Select-Object ExitCode
 ```
 
 | 退出码 | 含义 |

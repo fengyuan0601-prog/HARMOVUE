@@ -11,7 +11,7 @@ AllowSkipFiles off
 ; Compile-Installer.ps1 passes the version read from the payload LocalMedia.exe.
 ; This fallback must equal src/LocalMedia.csproj (tools/release.ps1 checks it).
 !ifndef APP_VERSION
- !define APP_VERSION "2.0.0"
+ !define APP_VERSION "2.1.0"
 !endif
 !ifndef APP_FILE_VERSION
  !define APP_FILE_VERSION "${APP_VERSION}.0"
