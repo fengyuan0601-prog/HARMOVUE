@@ -348,7 +348,8 @@ public sealed partial class MainWindow
         Add("字幕编码…", ChooseSubtitleEncoding);
         Add("字幕外观…", SubtitleAppearance, !BitmapSubtitleSelected());
         var sync = new ToolStripMenuItem("同步调整");
-        void Sync(string label, Action action) => sync.DropDownItems.Add(label, null, (_, _) => Try(action));
+        // The menu can stay open while the next video starts.
+        void Sync(string label, Action action) => sync.DropDownItems.Add(label, null, (_, _) => { if (ReferenceEquals(player.Current, media)) Try(action); });
         Sync("字幕提前 0.1 秒", () => { media.SubDelay -= .1; player.Engine.Set("sub-delay", media.SubDelay); });
         Sync("字幕延后 0.1 秒", () => { media.SubDelay += .1; player.Engine.Set("sub-delay", media.SubDelay); });
         Sync("声音提前 0.1 秒", () => { media.AudioDelay -= .1; player.Engine.Set("audio-delay", media.AudioDelay); });

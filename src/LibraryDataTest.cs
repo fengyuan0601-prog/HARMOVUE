@@ -201,11 +201,20 @@ static class LibraryDataTest
             Scanner.Scan(repair, retry, log, default).GetAwaiter().GetResult();
             Check(root.MatroskaTags < Scanner.MatroskaTagsVersion && original.Artist == "Keep" && log.Paths.Any(p => p.StartsWith("跳过")),
                 "an unreadable legacy Matroska file keeps both its tags and its pending refresh");
+            string unrelated = Path.Combine(retry, "unrelated.flac"), touched = Path.Combine(retry, "touched.flac");
+            File.WriteAllText(unrelated, "x"); File.WriteAllText(touched, "x");
+            log.Paths.Clear();
+            Scanner.Scan(repair, retry, log, default, null, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { touched }).GetAwaiter().GetResult();
+            Check(log.Paths.Any(p => p.Contains("touched")) && !log.Paths.Any(p => p.Contains("unrelated")),
+                "a damaged Matroska file does not turn every later change into a full folder scan");
+            original.VideoFileMissing = true;
+            Check(!repair.PendingMatroska(retry), "a deleted Matroska file does not keep the refresh pending");
         }
 
         LyricsVideoLibraryTest.Run(data, Check);
         ArtworkAuditTest.Run(data, Check);
         DataSafetyTest.Run(data, Check);
+        DataSafetyTest.MoveBatches(data, Check);
 
         // Matroska tags come from the playback core's metadata map (TagLib lost them).
         var tagged = new Media { Title = "文件名", Artist = "", Album = "" };

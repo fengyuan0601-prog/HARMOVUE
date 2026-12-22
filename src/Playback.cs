@@ -282,7 +282,10 @@ public sealed partial class Playback : IDisposable
         if (IsStreaming)
         {
             var entries = nativeQueue.Select(entry => entry.Media).ToList();
-            StartQueue(entries, streaming.Index, false, streaming.History.ToList(), position, paused, Current!.FormatNote);
+            var media = Current!;
+            StartQueue(entries, streaming.Index, false, streaming.History.ToList(), position, paused, media.FormatNote);
+            // Until sound is back, a further failure must return to this point.
+            if (position > 0 && ReferenceEquals(Current, media)) interruptedAt = position;
         }
         else StartSession(Current!.Kind, false, position, paused);
     }
@@ -311,6 +314,8 @@ public sealed partial class Playback : IDisposable
     // The selection can change before START_FILE reaches the next UI tick.
     sealed record SeekIntent(long Entry, double Seconds, long RequestedAt);
     long? requestedEntry;
+    internal bool AwaitingOutput => awaitingOutputEntry.HasValue;
+    internal bool Buffering { get; private set; }
     internal bool Opening => loading || requestedEntry.HasValue;
     SeekIntent? pendingSeek;
     long playbackGeneration, trackQuietUntil;
@@ -339,7 +344,7 @@ public sealed partial class Playback : IDisposable
     void ApplyEndPolicy(string? kind, QueueSource? source = null)
     {
         if (engine == null) return;
-        engine.Set("keep-open", StopAtEnd || kind == "video" && !store.State.AutoNext ? "always" : "no");
+        engine.Set("keep-open", StopAtEnd || streamFailing || kind == "video" && !store.State.AutoNext ? "always" : "no");
         ApplyRepeatPolicy(source ?? currentSource);
     }
     public void ApplyRepeatPolicy() => ApplyRepeatPolicy(currentSource);
@@ -348,6 +353,11 @@ public sealed partial class Playback : IDisposable
     void ApplyRepeatPolicy(QueueSource? source)
     {
         if (engine == null) return;
+        if (streamFailing)
+        {
+            engine.Set("loop-file", "no"); engine.Set("loop-playlist", "no");
+            return;
+        }
         bool repeatOne = !StopAtEnd && store.State.Repeat == "one";
         engine.Set("loop-file", repeatOne ? "inf" : "no");
         engine.Set("loop-playlist", !StopAtEnd && store.State.Repeat == "all" && nativeQueue.Count > 0 && nativeOrder.Count == nativeQueue.Count ? "inf" : "no");
@@ -669,6 +679,9 @@ public sealed partial class Playback : IDisposable
         else Mpv.RequireLocalFile(path);
         string options = "sub-codepage=" + FileOptionValue(SafeCodepage(source.Codepage))
             + ",start=" + FileOptionValue((start + offset).ToString("R", CultureInfo.InvariantCulture));
+        // Read ahead about a minute, bounded in memory, so a short network
+        // drop is not heard. Local files keep the default behaviour.
+        if (source.Media.StreamTrack != null) options += ",cache=yes,cache-secs=60,demuxer-max-bytes=48MiB,demuxer-max-back-bytes=16MiB";
         if (end.HasValue) options += ",end=" + FileOptionValue(end.Value.ToString("R", CultureInfo.InvariantCulture));
         if (cue.Length != 0)
         {
@@ -715,6 +728,13 @@ public sealed partial class Playback : IDisposable
         }
         if (id == 7)
         {
+            // libmpv reports a source that broke mid-song as an ordinary end.
+            if (IsStreaming && index >= 0 && eventEntry == currentEntry && (Engine.EndReason == 0 || Engine.EndReason == 4 && (!loading || interruptedAt.HasValue))
+                && Engine.StreamFailed(nativeQueue[index].Media.Id))
+            {
+                InterruptStream();
+                return;
+            }
             // A failed first open can end without FILE_LOADED. Leave preparing
             // mode so the play button and a later retry reflect the idle core.
             if (eventEntry.HasValue && (currentEntry == eventEntry || Engine.StartedEntryId == eventEntry))
@@ -770,7 +790,30 @@ public sealed partial class Playback : IDisposable
             Failed?.Invoke(Error);
         }
     }
-    void StopFailingQueue()
+    void WatchStream()
+    {
+        if (!IsStreaming || queueAccessStopped || currentEntry is not long entry || !TryNativeEntry(out long live) || live != entry)
+        { Buffering = false; return; }
+        Buffering = Engine.Get("paused-for-cache") == "yes";
+        if (!streamFailing)
+        {
+            if (!Engine.StreamFailed(Current!.Id)) return;
+            // Hold the end of the buffered audio instead of advancing or looping.
+            streamFailing = true;
+            ApplyEndPolicy();
+        }
+        if (Engine.Get("eof-reached") == "yes") InterruptStream();
+    }
+    void InterruptStream()
+    {
+        double at = interruptedAt ?? (TryCurrentPosition(out double live) ? live : currentPosition);
+        string reason = Engine.StreamFailure(Current!.Id) ?? "在线播放中断";
+        StopQueue(reason + "，已停在当前位置。点播放可继续。");
+        currentPosition = at;
+        interruptedAt = at;
+    }
+    void StopFailingQueue() => StopQueue(IsStreaming ? "在线队列暂时无法播放，请检查网络后重试。" : "队列中的文件暂时无法播放。请检查媒体位置后重试。");
+    void StopQueue(string message)
     {
         queueAccessStopped = true;
         stagedEndedIndex = null;
@@ -781,7 +824,8 @@ public sealed partial class Playback : IDisposable
         CancelPendingSeek();
         Safe(() => Engine.Command("stop"));
         Safe(() => Engine.Set("pause", "yes"));
-        Error = IsStreaming ? "在线队列暂时无法播放，请检查网络后重试。" : "队列中的文件暂时无法播放。请检查媒体位置后重试。";
+        Error = message;
+        streamFailing = Buffering = false;
         Failed?.Invoke(Error);
         Changed?.Invoke();
     }
@@ -832,6 +876,7 @@ public sealed partial class Playback : IDisposable
         Session.Index = index;
         Current = candidate;
         SetCurrentOccurrence(index);
+        if (streamFailing) { streamFailing = false; ApplyEndPolicy(candidate.Kind, currentSource); }
         if (requestedEntry == currentEntry) requestedEntry = null;
         if (pendingSeek?.Entry != (requestedEntry ?? currentEntry)) pendingSeek = null;
         ReleaseSubtitleLeases();
@@ -849,6 +894,7 @@ public sealed partial class Playback : IDisposable
     {
         if (readyOutputEntry is not long entry || awaitingOutputEntry != entry || currentEntry != entry || Current is not { } candidate) return;
         awaitingOutputEntry = readyOutputEntry = null;
+        interruptedAt = null;
         loading = false;
         enginePropertyCache.Clear();
         if (!TryNativeEntry(out long live) || live != entry) return;
@@ -912,6 +958,7 @@ public sealed partial class Playback : IDisposable
         ApplyReadyOutput();
         if (loading) return;
         TraceFirstOutput();
+        WatchStream();
         ContinueStagedQueue();
         CompleteSubtitles();
         PumpNativeQueue();
@@ -1013,7 +1060,7 @@ public sealed partial class Playback : IDisposable
         }
         if (queueAccessStopped || !loading && Engine.Get("idle-active") == "yes")
         {
-            ReopenCurrent();
+            ReopenCurrent(interruptedAt ?? 0);
             return;
         }
         bool nextPaused = loading ? !desiredPaused : Engine.Get("pause") != "yes";
@@ -1120,7 +1167,7 @@ public sealed partial class Playback : IDisposable
         // At natural EOF mpv may already have unloaded the file. Recreate the
         // saved occurrence at the requested position before attempting a seek;
         // retain the established queue, its history and the user's pause flag.
-        if (Engine.Get("idle-active") == "yes")
+        if (streamFailing || Engine.Get("idle-active") == "yes")
         {
             ReopenCurrent(seconds, Engine.Get("pause") == "yes");
             return;

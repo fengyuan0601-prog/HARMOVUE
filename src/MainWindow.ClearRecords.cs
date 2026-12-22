@@ -35,6 +35,11 @@ public sealed partial class MainWindow
         if (!ConfirmDestructive("清空资料库",
             "移除所有媒体记录、歌单、收藏、播放队列、观看进度和媒体目录，回到首次使用时的欢迎页？\n\n电脑上的音乐和视频文件不会被删除或修改。清空前会自动保存一份经过校验的备份，之后可在“恢复备份”中恢复。",
             "清空")) return;
+        if (ActiveTransfers > 0)
+        {
+            ShowNotice(QueueNotice, "请先完成或取消音乐下载，再清空资料库。", NoticeLevel.Info);
+            return;
+        }
         // Stop everything that reads or writes the library first.
         CancelScans(); CancelVideoFileCheck(); openingFiles?.Cancel();
         if (scanCompletion != null) { status.Text = "正在停止扫描…"; await Task.WhenAny(scanCompletion, Task.Delay(TimeSpan.FromSeconds(10))); }

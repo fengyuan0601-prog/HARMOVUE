@@ -120,6 +120,7 @@ internal static class MusicHttp
         };
     }
 
+    static readonly string userAgent = $"HARMOVUE/{typeof(MusicHttp).Assembly.GetName().Version?.ToString(3) ?? "2.1"} (+https://github.com/fengyuan0601-prog/HARMOVUE)";
     internal static async Task<HttpResponseMessage> SendAsync(MusicSource source, Uri uri, bool media, CancellationToken token, long offset = 0, bool artwork = false, string? upload = null,
         Dictionary<string, string>? form = null)
     {
@@ -130,7 +131,7 @@ internal static class MusicHttp
                 throw new InvalidDataException("此音源不支持表单查询。");
             using var request = new HttpRequestMessage(form == null ? HttpMethod.Get : HttpMethod.Post, uri);
             if (form != null) request.Content = new FormUrlEncodedContent(form);
-            request.Headers.UserAgent.ParseAdd("HARMOVUE/2.1 (+https://github.com/fengyuan0601-prog/HARMOVUE)");
+            request.Headers.UserAgent.ParseAdd(userAgent);
             if (source == MusicSource.CcMixter && media && upload != null)
                 request.Headers.Referrer = new Uri(OnlineMusic.CcRecord(upload));
             if (offset > 0) request.Headers.Range = new RangeHeaderValue(offset, null);

@@ -64,6 +64,7 @@ public sealed partial class Store
         SubtitleSize = old.SubtitleSize, SubtitlePosition = old.SubtitlePosition,
         PeriodicScan = old.PeriodicScan, CloseToTray = old.CloseToTray, WatchFolders = old.WatchFolders,
         OnlineArtwork = old.OnlineArtwork, OnlineArtworkConsent = old.OnlineArtworkConsent, OverrideAss = old.OverrideAss,
+        CheckUpdates = old.CheckUpdates, LastUpdateCheck = old.LastUpdateCheck, MusicDownloadFolder = old.MusicDownloadFolder,
         Shortcuts = new(old.Shortcuts),
         Music = new() { Speed = old.Music.Speed }, Video = new() { Speed = old.Video.Speed },
         // Roots, Lists, queues, Page and Active return to their defaults.

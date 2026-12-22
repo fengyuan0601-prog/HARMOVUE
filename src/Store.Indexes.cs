@@ -132,7 +132,7 @@ public sealed partial class Store
     internal bool PendingMatroska(string root)
     {
         string prefix = FolderPrefix(root);
-        lock (gate) return items.Any(m => m.Cue.Length == 0 && m.ProbeVersion < Scanner.MatroskaTagsVersion
+        lock (gate) return items.Any(m => m.Cue.Length == 0 && !m.VideoFileMissing && m.ProbeVersion < Scanner.MatroskaTagsVersion
             && IsUnder(m.Path, prefix) && Scanner.IsMatroskaPath(m.Path));
     }
 
@@ -305,6 +305,11 @@ public sealed partial class Store
     // duplicate, which was read from the file at its current location.
     static void MergeDuplicate(Media keep, Media duplicate)
     {
+        // A download credit belongs to the file, not to the record. Keep the old
+        // one only when both records describe the very same bytes.
+        bool sameFile = keep.Size == duplicate.Size && (keep.ModifiedUtc == duplicate.ModifiedUtc
+            || keep.SourceKey is { } id && id != Guid.Empty && id == duplicate.SourceKey);
+        keep.MusicOrigin = duplicate.MusicOrigin ?? (sameFile ? keep.MusicOrigin : null);
         keep.ApplyScanFields(duplicate);
         keep.Path = duplicate.Path; keep.CueDeclaredPath = duplicate.CueDeclaredPath;
         keep.VideoFileMissing = false; keep.NetworkHold = false;
@@ -346,6 +351,7 @@ public sealed partial class Store
     {
         target.ApplyScanFields(source);
         target.CopyLocations(source);
+        target.MusicOrigin = source.MusicOrigin;
         target.VideoFileMissing = source.VideoFileMissing; target.Extra = source.Extra;
         target.Favorite = source.Favorite; target.ResumeMusic = source.ResumeMusic; target.LastPlayed = source.LastPlayed;
         target.Position = source.Position; target.Watch = source.Watch; target.WatchManual = source.WatchManual;

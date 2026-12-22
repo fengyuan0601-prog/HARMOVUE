@@ -299,6 +299,7 @@ public static class Scanner
         return previous.Sources.All(source => DirectPath(prefix, source.Key) && FileStamp.Read(source.Key) == source.Value);
     }
 
+    static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Root, object> refreshed = [];
     public static Task Scan(Store store, string root, IProgress<string> progress, CancellationToken cancel) =>
         Scan(store, root, progress, cancel, null);
 
@@ -310,7 +311,9 @@ public static class Scanner
         var entry = store.State.Roots.FirstOrDefault(r => SameFolder(r.Path, root));
         if (entry?.Paused == true) return;
         bool stale = entry != null && entry.MatroskaTags < MatroskaTagsVersion;
-        if (entry == null || stale) changedPaths = null;
+        // One damaged file keeps the refresh pending forever. Ask for the whole
+        // folder once per run, then let ordinary changes stay scoped again.
+        if (entry == null || stale && !refreshed.TryGetValue(entry, out _)) changedPaths = null;
         if (changedPaths == null) store.SaveState();
 
         void CheckRoot()
@@ -333,8 +336,13 @@ public static class Scanner
         }, cancel);
 
         CheckRoot();
-        var moved = store.ApplyMoves(moves, cancel);
-        if (moved.Count > 0) relinks?.Report(moved);
+        foreach (var part in moves.Chunk(Store.MoveBatch))
+        {
+            var moved = store.ApplyMoves(part, cancel);
+            if (moved.Count > 0) relinks?.Report(moved);
+            await Task.Yield();
+            CheckRoot();
+        }
         var cache = cueStamps.GetValue(store, _ => new(StringComparer.OrdinalIgnoreCase));
         int count = Math.Min(files.Count, SafeValues.IsNetworkPath(root) ? 1 : Math.Clamp(Environment.ProcessorCount / 2, 1, 4));
         var readers = Enumerable.Range(0, count).Select(_ => new Enrichment.ProbeSession()).ToArray();
@@ -363,6 +371,7 @@ public static class Scanner
         }
 
         CheckRoot();
+        if (stale && entry != null && changedPaths == null) refreshed.AddOrUpdate(entry, entry);
         if (stale && entry != null && !store.PendingMatroska(root))
         {
             int old = entry.MatroskaTags;

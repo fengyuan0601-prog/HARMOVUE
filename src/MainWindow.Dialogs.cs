@@ -139,11 +139,18 @@ public sealed partial class MainWindow
         reveal.Click += (_, _) => Try(() =>
         {
             if (!File.Exists(m.Path)) { ShowNotice(OpenNotice, "文件离线或已缺失，无法打开所在文件夹。", NoticeLevel.Info); return; }
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe") { ArgumentList = { "/select,", m.Path }, UseShellExecute = false });
+            OpenInExplorer(m.Path, true);
         });
         dialog.Body.Controls.Add(table); dialog.Body.Controls.Add(revealHost);
         dialog.ShowDialog(this);
     }
+
+    // A drive root has nothing to quote, and its last backslash would escape
+    // the closing quote.
+    static string Quoted(string path) => Path.GetFullPath(path) is var full && full.EndsWith('\\') ? full : "\"" + full + "\"";
+    // Explorer splits its command line at commas, so the path is always quoted.
+    static void OpenInExplorer(string path, bool select) => System.Diagnostics.Process.Start(
+        new System.Diagnostics.ProcessStartInfo("explorer.exe", (select ? "/select," : "") + Quoted(path)) { UseShellExecute = false });
 
     // ---- Number stepper and choices ----------------------------------------
 
@@ -161,23 +168,25 @@ public sealed partial class MainWindow
             input = new TextBox { BorderStyle = BorderStyle.FixedSingle, BackColor = UiTheme.Elevated, ForeColor = UiTheme.Ink, Font = font, TextAlign = HorizontalAlignment.Center, AccessibleName = name };
             down = new UiButton { Text = "减少" + name, AccessibleName = "减少" + name, IconOnly = true, Glyph = "\uE738", Style = UiButtonStyle.Secondary };
             up = new UiButton { Text = "增加" + name, AccessibleName = "增加" + name, IconOnly = true, Glyph = "\uE710", Style = UiButtonStyle.Secondary };
-            down.Click += (_, _) => Value -= this.step; up.Click += (_, _) => Value += this.step;
+            down.Click += (_, _) => Step(-1); up.Click += (_, _) => Step(1);
             input.KeyDown += (_, e) =>
             {
-                if (e.KeyCode is Keys.Up or Keys.PageUp) { Value += e.KeyCode == Keys.PageUp ? this.step * 10 : this.step; e.Handled = e.SuppressKeyPress = true; }
-                else if (e.KeyCode is Keys.Down or Keys.PageDown) { Value -= e.KeyCode == Keys.PageDown ? this.step * 10 : this.step; e.Handled = e.SuppressKeyPress = true; }
+                if (e.KeyCode is Keys.Up or Keys.PageUp) { Step(e.KeyCode == Keys.PageUp ? 10 : 1); e.Handled = e.SuppressKeyPress = true; }
+                else if (e.KeyCode is Keys.Down or Keys.PageDown) { Step(e.KeyCode == Keys.PageDown ? -10 : -1); e.Handled = e.SuppressKeyPress = true; }
             };
             input.Leave += (_, _) => Commit();
             Controls.AddRange([input, down, up]);
             Value = value;
         }
+        // Buttons and arrow keys land on whole steps; a typed value is kept.
+        void Step(int count) => Value = Math.Round((Value + count * step) / step) * step;
         void Commit() { if (TryRead(out double typed)) Value = typed; else Value = value; }
         bool TryRead(out double typed) => double.TryParse(input.Text.Replace(unit, "").Trim(), NumberStyles.Float, CultureInfo.CurrentCulture, out typed) && double.IsFinite(typed);
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public double Value
         {
             get { if (TryRead(out double typed)) return Math.Clamp(typed, minimum, maximum); return value; }
-            set { this.value = Math.Clamp(Math.Round(value / step) * step, minimum, maximum); input.Text = this.value.ToString("0.##", CultureInfo.CurrentCulture) + unit; down.Enabled = this.value > minimum; up.Enabled = this.value < maximum; }
+            set { this.value = Math.Clamp(Math.Round(value, 2), minimum, maximum); input.Text = this.value.ToString("0.##", CultureInfo.CurrentCulture) + unit; down.Enabled = this.value > minimum; up.Enabled = this.value < maximum; }
         }
         protected override void OnResize(EventArgs e)
         {

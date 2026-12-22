@@ -7,7 +7,7 @@ public sealed partial class MainWindow
 {
     readonly List<UiButton> navigationButtons = [];
     readonly ToolTip tips = new() { InitialDelay = 450, ReshowDelay = 100, AutoPopDelay = 8000 };
-    readonly GlassCanvas playerBar = new() { Dock = DockStyle.Bottom, Height = 88, BackColor = UiTheme.Sidebar, Floating = true };
+    readonly GlassCanvas playerBar = new() { Dock = DockStyle.Bottom, Height = 88, BackColor = UiTheme.Sidebar, Floating = true, AccessibleName = "播放控制" };
     readonly SurfacePanel searchShell = new() { Width = 220, Height = 36, Radius = 18, ShowBorder = false, SolidSurface = true, BackColor = UiTheme.Surface };
     readonly PictureBox footerCover = new CoverPictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = UiTheme.Surface, Cursor = Cursors.Hand };
     readonly Label footerSubtitle = new GlassLabel() { ForeColor = UiTheme.Muted, AutoEllipsis = true };

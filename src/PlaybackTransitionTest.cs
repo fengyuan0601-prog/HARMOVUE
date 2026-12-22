@@ -47,6 +47,15 @@ static class PlaybackTransitionTest
         player.Seek(.55);
         Check(Until(() => !player.Opening && player.Paused && Math.Abs(player.Position - .55) < .15),
             "selecting the active queue row cannot leave the player waiting for a redundant load event");
+        // FILE_LOADED has been handled but the output is not ready yet.
+        bool reselected = false;
+        void Reselect() { if (!reselected && player.Session.Index == 0 && player.Opening && player.AwaitingOutput) { reselected = true; player.SelectQueueIndex(0); } }
+        player.Changed += Reselect;
+        player.SelectQueueIndex(0);
+        Check(Until(() => reselected && !player.Opening), "selecting a row again between file load and first output cannot leave it opening forever");
+        player.Changed -= Reselect;
+        player.SelectQueueIndex(1);
+        Check(Until(() => player.Session.Index == 1 && !player.Opening), "the next row opens after a repeated selection");
         player.SelectQueueIndex(0);
         player.Seek(1.4);
         player.SelectQueueIndex(2);

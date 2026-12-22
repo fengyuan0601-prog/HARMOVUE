@@ -60,6 +60,19 @@ public sealed class DirectoryMonitor : IDisposable
             return result;
         }
     }
+    // Puts back what an interrupted scan had taken. Without a signal the
+    // changes wait for the next event or periodic check.
+    internal void Requeue(DirectoryChanges changes, bool signal)
+    {
+        lock (gate)
+        {
+            if (disposed || wanted.Length == 0) return;
+            foreach (string path in changes.Paths) Add(path);
+            renames.InsertRange(0, changes.Renames);
+            fullCheck |= changes.NeedsFullCheck; hasFolders |= changes.HasFolders;
+            if (signal && (fullCheck || changedPaths.Count != 0 || renames.Count != 0)) Signal();
+        }
+    }
     public void Configure(IEnumerable<string> roots)
     {
         var paths = roots.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();

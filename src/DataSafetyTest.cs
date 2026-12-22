@@ -435,6 +435,13 @@ internal static class DataSafetyTest
         check(!scoped.NeedsFullCheck && scoped.Paths.SetEquals([removed, renamed, Path.Combine(watched, "Renamed From"), Path.Combine(watched, "a.flac"), Path.Combine(watched, "b.flac")])
             && scoped.Renames.Single() == new MediaRename(Path.Combine(watched, "a.flac"), Path.Combine(watched, "b.flac")),
             "D3: a confirmed folder removal or rename records only that folder, scoped to its media folder");
+        monitor.Requeue(scoped, signal: false);
+        check(!monitor.Due, "a scan cancelled by the user keeps its changes without restarting itself");
+        monitor.Requeue(scoped, signal: true);
+        Thread.Sleep(500);
+        var again = monitor.Due ? monitor.TakeChanges() : null;
+        check(again != null && again.Paths.SetEquals(scoped.Paths) && again.HasFolders && !again.NeedsFullCheck && again.Renames.Contains(scoped.Renames.Single()),
+            "changes taken by an interrupted scan are read again");
         monitor.Record(Path.Combine(root, "elsewhere"), WatcherChangeTypes.Created, Path.Combine(root, "elsewhere", "x.mp3"), null, folder: false);
         check(monitor.TakeChanges().Paths.Count == 0, "D3: events from an unconfigured root are ignored");
 
@@ -960,6 +967,37 @@ internal static class DataSafetyTest
             "a 1.1.3 row gains a durable file identity without discarding cached media tags or user choices");
     }
 
+    // Thousands of renames arrive on the UI thread after a folder is reorganised.
+    internal static void MoveBatches(string root, Action<bool, string> check)
+    {
+        string folder = Path.Combine(root, "move-batch");
+        Directory.CreateDirectory(folder);
+        using var store = new Store(Path.Combine(folder, "store"));
+        var when = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        string At(string name) => Path.Combine(folder, name);
+        var songs = Enumerable.Range(0, 2000).Select(i => new Media { Path = At($"old {i}.mp3"), Title = $"old {i}", Size = i + 1, ModifiedUtc = when, Favorite = true }).ToArray();
+        store.Upsert(songs);
+        Store.VerifiedMove Move(string before, string after, long size) => new(At(before), At(after), size, when, Guid.Empty);
+        var moves = songs.Select((s, i) => Move($"old {i}.mp3", $"new {i}.mp3", i + 1)).ToArray();
+        var watch = System.Diagnostics.Stopwatch.StartNew(); double longest = 0; int count = 0;
+        foreach (var part in moves.Chunk(Store.MoveBatch))
+        {
+            double begin = watch.Elapsed.TotalMilliseconds;
+            count += store.ApplyMoves(part, default).Count;
+            longest = Math.Max(longest, watch.Elapsed.TotalMilliseconds - begin);
+        }
+        check(count == 2000 && songs.Select((s, i) => (s, i)).All(p => p.s.Path == At($"new {p.i}.mp3") && p.s.Title == $"new {p.i}" && p.s.Favorite && store.FindPlainRecord(p.s.Path) == p.s),
+            $"2000 renamed songs keep their records ({watch.ElapsedMilliseconds} ms in total, longest step {longest:0} ms)");
+        // b makes room for a, inside one batch.
+        var a = songs[0]; var b = songs[1];
+        store.ApplyMoves([Move("new 1.mp3", "c.mp3", 2), Move("new 0.mp3", "new 1.mp3", 1)], default);
+        check(a.Path == At("new 1.mp3") && b.Path == At("c.mp3") && store.Media.Count == 2000, "a chain of renames in one batch keeps both records");
+        store.Dispose();
+        using var reopened = new Store(Path.Combine(folder, "store"));
+        check(reopened.FindById(a.Id)?.Path == At("new 1.mp3") && reopened.FindById(b.Id)?.Path == At("c.mp3") && reopened.FindById(songs[1999].Id)?.Path == At("new 1999.mp3"),
+            "batched renames survive a restart");
+    }
+
     static void SongDuplicateMerge(string root, Action<bool, string> check)
     {
         string folder = Path.Combine(root, "song-merge"), media = Path.Combine(folder, "media");
@@ -979,6 +1017,14 @@ internal static class DataSafetyTest
             && original.LyricsDelayMilliseconds == 250 && store.State.Music.Queue.SequenceEqual([original.Id, original.Id])
             && store.State.Lists.Single(l => l.Name == "Mine").Items.Single() == original.Id && store.Media.Count == 1,
             "D1: relocating a song onto an already scanned copy merges the duplicate instead of refusing");
+
+        var credit = new MusicOrigin("Wikimedia Commons", "https://commons.wikimedia.org/wiki/File:a.ogg", "CC0", "Wikimedia:1", "", "Song", "Author", "", "");
+        Media Song(string name, long size, MusicOrigin? origin) => new() { Path = Path.Combine(folder, name), Size = size, ModifiedUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), MusicOrigin = origin };
+        Media[] pairs = [Song("c1.flac", 10, null), Song("c2.flac", 10, credit), Song("c3.flac", 10, credit), Song("c4.flac", 99, null), Song("c5.flac", 10, credit), Song("c6.flac", 10, null)];
+        store.Upsert(pairs);
+        for (int i = 0; i < pairs.Length; i += 2) store.RelinkFile(pairs[i], pairs[i + 1].Path);
+        check(pairs[0].MusicOrigin == credit && pairs[2].MusicOrigin == null && pairs[4].MusicOrigin == credit,
+            "merging records keeps a download credit with its own file and never puts it on another one");
 
         // The track number on an ordinary file is a mutable tag, not a CUE boundary.
         var prior = new Media { Path = Path.Combine(folder, "prior.flac"), Track = 1, Favorite = true };
@@ -1072,7 +1118,9 @@ internal static class DataSafetyTest
         store.State.Music.Queue = [music.Id]; store.SaveState();
         store.SavePlaybackBatch([music]);
 
+        store.State.CheckUpdates = true; store.State.MusicDownloadFolder = root;
         string backup = store.ResetLibrary();
+        check(store.State.CheckUpdates && store.State.MusicDownloadFolder == root, "clearing the library keeps the update choice and the download folder");
         check(File.Exists(backup) && Path.GetDirectoryName(backup) == store.DirectoryPath && Path.GetFileName(backup).StartsWith("before-reset-", StringComparison.Ordinal),
             "Reset writes a timestamped backup into the data folder first");
         check(store.Media.Count == 0 && store.State.Lists.Count == 0 && store.State.Roots.Count == 0 && store.State.Music.Queue.Count == 0

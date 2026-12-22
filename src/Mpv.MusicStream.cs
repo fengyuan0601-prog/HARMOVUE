@@ -46,6 +46,7 @@ public sealed partial class Mpv
             entries[uri] = item.StreamTrack ?? throw new InvalidOperationException();
             return uri;
         }
+        internal bool Failed(string id) => failures.ContainsKey(id);
         internal void Clear() { entries.Clear(); failures.Clear(); }
         internal string? Failure(string id) => failures.TryRemove(id, out var reason) ? reason : null;
 
@@ -56,6 +57,7 @@ public sealed partial class Mpv
             {
                 string uri = Marshal.PtrToStringUTF8(ptr) ?? "";
                 if (!entries.TryGetValue(uri, out var track)) return -13;
+                failures.TryRemove(uri["hvmusic://".Length..], out string? stale);
                 info = new()
                 {
                     Read = Marshal.GetFunctionPointerForDelegate(read),
@@ -79,30 +81,31 @@ public sealed partial class Mpv
         {
             readonly CancellationTokenSource lifetime = new();
             readonly byte[] buffer = new byte[64 * 1024];
-            MusicAudio? audio;
+            readonly ResumingMusicInput audio = new(token => OpenInput(track, token));
             bool failed;
-            MusicAudio Audio => audio ??= MusicAudio.OpenAsync(track, false, lifetime.Token).GetAwaiter().GetResult();
 
-            internal long Invoke(Func<MusicAudio, long> operation)
+            internal long Invoke(Func<IMusicInput, long> operation)
             {
                 if (failed || lifetime.IsCancellationRequested) return -1;
-                try { return operation(Audio); }
+                try { return operation(audio.InputAsync(lifetime.Token).GetAwaiter().GetResult()); }
                 catch (Exception error)
                 {
                     failed = true;
-                    if (!lifetime.IsCancellationRequested) report(OnlineMusic.Message(error));
+                    if (!lifetime.IsCancellationRequested) report(
+                        audio.Opened && error is IOException or OperationCanceledException or HttpRequestException { StatusCode: null }
+                            ? "网络连接中断" : OnlineMusic.Message(error));
                     return -1;
                 }
             }
-            internal long Copy(nint destination, ulong requested) => Invoke(input =>
+            internal long Copy(nint destination, ulong requested) => Invoke(_ =>
             {
                 int capacity = (int)Math.Min((ulong)buffer.Length, requested);
-                int count = input.ReadAsync(buffer.AsMemory(0, capacity), lifetime.Token).AsTask().GetAwaiter().GetResult();
+                int count = audio.ReadAsync(buffer.AsMemory(0, capacity), lifetime.Token).GetAwaiter().GetResult();
                 if (count > 0) Marshal.Copy(buffer, 0, destination, count);
                 return count;
             });
             internal void Stop() => _ = lifetime.CancelAsync();
-            public void Dispose() { audio?.Dispose(); lifetime.Dispose(); }
+            public void Dispose() { audio.Dispose(); lifetime.Dispose(); }
         }
 
         static Reader Get(nint cookie) => (Reader)GCHandle.FromIntPtr(cookie).Target!;
@@ -134,8 +137,12 @@ public sealed partial class Mpv
         }
     }
 
+    // Replaced only by the offline interruption test.
+    internal static Func<OnlineTrack, CancellationToken, Task<IMusicInput>> OpenInput =
+        async (track, token) => await MusicAudio.OpenAsync(track, false, token).ConfigureAwait(false);
     MusicProtocol? musicProtocol;
     internal string AddStream(Media media) => (musicProtocol ??= new MusicProtocol(Handle)).Add(media);
     internal void ResetStreams() => musicProtocol?.Clear();
+    internal bool StreamFailed(string id) => musicProtocol?.Failed(id) == true;
     internal string? StreamFailure(string id) => musicProtocol?.Failure(id);
 }

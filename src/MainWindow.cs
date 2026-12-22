@@ -222,7 +222,7 @@ public sealed partial class MainWindow : Form
                 Step(() => nativeWarmup?.Dispose());
                 shuttingDown = true;
                 Step(CancelOnlineWork);
-                Step(artwork.Dispose); Step(CancelPendingPlayback); Step(() => openingFiles?.Cancel()); Step(watcher.Dispose); Step(tray.Dispose); Step(CancelScans); Step(CancelVideoFileCheck);
+                Step(artwork.Dispose); Step(CancelPendingPlayback); Step(() => openingFiles?.Cancel()); Step(watcher.Dispose); Step(tray.Dispose); Step(() => CancelScans()); Step(CancelVideoFileCheck);
             }
             if (!sessionEnding && (scan != null || restoreWork != null || ActiveTransfers > 0) && !waitedForBackgroundWork)
             {
@@ -436,7 +436,9 @@ public sealed partial class MainWindow : Form
     static GlassFlowPanel CreateActionsSurface() => new()
     {
         Dock = DockStyle.Top, Height = 54, MinimumSize = new Size(0, 54), AutoSize = true,
-        AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, AutoScroll = false, Margin = Padding.Empty
+        AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, AutoScroll = false, Margin = Padding.Empty,
+        // Without a name a screen reader borrows the text of an unrelated label.
+        AccessibleName = "页面操作"
     };
 
     GlassFlowPanel? homeTabs, settingsTabs;
@@ -913,8 +915,13 @@ public sealed partial class MainWindow : Form
         if (m.MusicOrigin is { } origin) AddMusicOrigin(menu, origin);
         Item("从头播放", () => Play(m, false));
         Item("继续播放", () => Play(m, true));
-        Item("下一首播放", () => Transport(() => player.Append(m, true), requiresEngine: false));
-        Item("加入队列", () => Transport(() => player.Append(m, false), requiresEngine: false));
+        void Enqueue(bool next) => Transport(() =>
+        {
+            player.Append(m, next);
+            if (player.IsStreaming) ShowNotice(QueueNotice, "已加入本地播放队列。现在播放的是在线音乐，回到本地播放后生效。", NoticeLevel.Info, seconds: 6);
+        }, requiresEngine: false);
+        Item("下一首播放", () => Enqueue(true));
+        Item("加入队列", () => Enqueue(false));
         Item(m.Favorite ? "取消收藏" : "收藏", () => { store.EditMedia(m, item => item.Favorite = !item.Favorite); if (page == "收藏" || grid == null) Render(); else { int row = visible.IndexOf(m); if (row >= 0) grid.InvalidateRow(row); } });
         if (m.Kind == "music")
         {
@@ -1140,7 +1147,10 @@ public sealed partial class MainWindow : Form
         catch (Exception error) { try { Diagnostics.Log(store.DirectoryPath, error); } catch { } }
     }
     CancellationTokenSource? applyingDirectoryRenames;
-    void CancelScans() { scanGeneration++; scan?.Cancel(); applyingDirectoryRenames?.Cancel(); }
+    bool resumeInterruptedScan;
+    // resume: another folder was paused, enabled or removed, so changes that
+    // were being read still have to be read. A cancel by the user stays one.
+    void CancelScans(bool resume = false) { resumeInterruptedScan = resume; scanGeneration++; scan?.Cancel(); applyingDirectoryRenames?.Cancel(); }
     async Task ScanAll(bool changedByWatcher = false, bool periodic = false)
     {
         if (scan != null || applyingDirectoryRenames != null || shuttingDown || restoringLibrary) return;
@@ -1149,6 +1159,15 @@ public sealed partial class MainWindow : Form
         // The periodic tick can coincide with a not-yet-due batch. Never
         // consume and discard those paths simply because the root is watched.
         bool scoped = (changedByWatcher || periodic) && !changes.NeedsFullCheck;
+        try { await ScanChanges(changes, scoped, generation, changedByWatcher, periodic); }
+        finally
+        {
+            if (generation != scanGeneration && !shuttingDown && !restoringLibrary)
+                watcher.Requeue(changes with { NeedsFullCheck = changes.NeedsFullCheck || resumeInterruptedScan && !scoped }, resumeInterruptedScan);
+        }
+    }
+    async Task ScanChanges(DirectoryChanges changes, bool scoped, int generation, bool changedByWatcher, bool periodic)
+    {
         if (changes.NeedsFullCheck || !changedByWatcher && !periodic) Scanner.ForgetCueScans(store);
         else if (scoped && changes.Paths.Count != 0) Scanner.InvalidateCueScans(store, changes.Paths);
         if (changes.Renames.Length != 0)
@@ -1162,8 +1181,12 @@ public sealed partial class MainWindow : Form
                     player.SavePosition();
                 var moves = await Task.Run(() => Store.VerifyMoves(changes.Renames, roots, renameRequest.Token), renameRequest.Token);
                 if (shuttingDown || restoringLibrary || generation != scanGeneration) return;
-                var relinked = store.ApplyMoves(moves, renameRequest.Token);
-                if (!shuttingDown && !restoringLibrary && !renameRequest.IsCancellationRequested) player.ApplyVideoRelinks(relinked);
+                foreach (var part in moves.Chunk(Store.MoveBatch))
+                {
+                    player.ApplyVideoRelinks(store.ApplyMoves(part, renameRequest.Token));
+                    await Task.Yield();
+                    if (shuttingDown || restoringLibrary) return;
+                }
             }
             catch (OperationCanceledException) { }
             catch (Exception error) { Diagnostics.Log(store.DirectoryPath, error); }

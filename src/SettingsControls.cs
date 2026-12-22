@@ -198,6 +198,19 @@ sealed class SettingsDialog : Form
         AcceptButton = SaveButton; CancelButton = cancel ?? SaveButton; Arrange();
     }
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); UiTheme.WindowChrome(this, false); }
+    // At 175% and 200% a tall dialog can exceed a 1080p desktop. The buttons
+    // stay on screen and the content scrolls instead.
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        var area = Screen.FromControl(Owner ?? (Control)this).WorkingArea;
+        if (Width > area.Width || Height > area.Height)
+        {
+            Body.AutoScroll = true;
+            Size = new Size(Math.Min(Width, area.Width), Math.Min(Height, area.Height));
+        }
+        Location = new Point(Math.Clamp(Left, area.Left, area.Right - Width), Math.Clamp(Top, area.Top, area.Bottom - Height));
+    }
     protected override void Dispose(bool disposing) { base.Dispose(disposing); if (disposing) headingFont.Dispose(); }
 }
 
@@ -243,14 +256,30 @@ sealed class ShortcutCapture : TextBox
     public Keys Binding { get; private set; }
     public ShortcutCapture(Keys binding)
     {
-        Binding = binding; Text = binding.ToString(); ReadOnly = true; BorderStyle = BorderStyle.FixedSingle;
+        Binding = binding; Text = Describe(binding); ReadOnly = true; BorderStyle = BorderStyle.FixedSingle;
         BackColor = UiTheme.Elevated; ForeColor = UiTheme.Ink; ShortcutsEnabled = false;
     }
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if ((keyData & Keys.KeyCode) is Keys.Tab or Keys.Escape) return base.ProcessCmdKey(ref msg, keyData);
         if ((keyData & Keys.KeyCode) is not Keys.ControlKey and not Keys.ShiftKey and not Keys.Menu)
-        { Binding = keyData; Text = keyData.ToString(); SelectAll(); }
+        { Binding = keyData; Text = Describe(keyData); SelectAll(); }
         return true;
+    }
+    internal static string Describe(Keys binding)
+    {
+        var code = binding & Keys.KeyCode;
+        if (code == Keys.None) return "未设置";
+        string key = code switch
+        {
+            Keys.Space => "空格", Keys.Left => "←", Keys.Right => "→", Keys.Up => "↑", Keys.Down => "↓",
+            >= Keys.D0 and <= Keys.D9 => ((char)code).ToString(),
+            >= Keys.NumPad0 and <= Keys.NumPad9 => "小键盘 " + (code - Keys.NumPad0),
+            Keys.Oemcomma => ",", Keys.OemPeriod => ".", Keys.OemMinus => "-", Keys.Oemplus => "=",
+            Keys.PageUp => "PageUp", Keys.PageDown => "PageDown", Keys.Enter => "Enter", Keys.Back => "Backspace",
+            _ => code.ToString()
+        };
+        return (binding.HasFlag(Keys.Control) ? "Ctrl + " : "") + (binding.HasFlag(Keys.Shift) ? "Shift + " : "")
+            + (binding.HasFlag(Keys.Alt) ? "Alt + " : "") + key;
     }
 }

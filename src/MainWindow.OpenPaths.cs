@@ -109,8 +109,19 @@ public sealed partial class MainWindow
                 var media = new List<Media>();
                 using var reader = new Enrichment.ProbeSession();
                 foreach (var path in classified.Media) media.Add(Scanner.ReadForOpen(store, path, reader, cancel));
-                foreach (var path in classified.Cues) { cancel.ThrowIfCancellationRequested(); media.AddRange(Scanner.Cue(path, cancel)); }
-                return (Request: classified, Media: media);
+                int damaged = 0;
+                foreach (var path in classified.Cues)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    try { media.AddRange(Scanner.Cue(path, cancel)); }
+                    catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException)
+                    {
+                        // One bad sheet must not discard the other opened files.
+                        if (paths.Length == 1) throw;
+                        damaged++;
+                    }
+                }
+                return (Request: classified, Media: media, Damaged: damaged);
             }, cancel);
             if (cancel.IsCancellationRequested || shuttingDown || restoringLibrary || generation != scanGeneration || !ReferenceEquals(openingFiles, request)) return;
             var list = opened.Media;
@@ -132,7 +143,7 @@ public sealed partial class MainWindow
             var request0 = opened.Request;
             foreach (string playlist in request0.Playlists)
                 await ImportPlaylistFile(playlist);
-            string skipped = string.Join("，", new[] { request0.Unsupported > 0 ? $"{request0.Unsupported} 个文件不是影音、CUE 或歌单" : "", request0.Missing > 0 ? $"{request0.Missing} 个文件不存在" : "" }.Where(s => s.Length > 0));
+            string skipped = string.Join("，", new[] { request0.Unsupported > 0 ? $"{request0.Unsupported} 个文件不是影音、CUE 或歌单" : "", request0.Missing > 0 ? $"{request0.Missing} 个文件不存在" : "", opened.Damaged > 0 ? $"{opened.Damaged} 个 CUE 无法读取" : "" }.Where(s => s.Length > 0));
             if (skipped.Length > 0) ShowNotice(OpenNotice, "已跳过：" + skipped + "。", NoticeLevel.Info, seconds: 8);
             if (resolved.Count == 0 && request0.Playlists.Length == 0 && request0.Folders.Length == 0 && skipped.Length == 0) Render();
             // Explicit files start before any folder scan in the same request.
@@ -140,7 +151,9 @@ public sealed partial class MainWindow
             // media directory only after the user confirms it.
             foreach (string folder in request0.Folders)
             {
-                if (cancel.IsCancellationRequested || shuttingDown || restoringLibrary || generation != scanGeneration) break;
+                // Opening a song meanwhile replaces this request, but the other
+                // folders of the same drop still have to be added.
+                if (shuttingDown || restoringLibrary || generation != scanGeneration) break;
                 bool known = store.State.Roots.Any(r => r.Path.Equals(folder, StringComparison.OrdinalIgnoreCase));
                 if (external && !known && !ConfirmAddRoot(folder)) continue;
                 await ScanRoot(folder);

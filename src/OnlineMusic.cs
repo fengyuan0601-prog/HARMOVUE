@@ -64,6 +64,7 @@ internal static partial class OnlineMusic
         OperationCanceledException => "连接超时，请重试",
         HttpRequestException { StatusCode: HttpStatusCode.TooManyRequests } => "请求过于频繁，请稍后重试",
         HttpRequestException { StatusCode: HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized } => "音源暂未开放这首歌",
+        HttpRequestException { StatusCode: >= HttpStatusCode.InternalServerError } => "音源服务器暂时不可用，请稍后重试",
         HttpRequestException => "连接音源失败，请检查网络",
         UnauthorizedAccessException => "没有写入权限，请更换下载目录",
         InvalidDataException => error.Message,
@@ -121,7 +122,9 @@ internal static partial class OnlineMusic
     static string Value(this JsonElement item, string name)
     {
         var value = item.Field(name);
-        return value.ValueKind is JsonValueKind.String or JsonValueKind.Number ? value.ToString().Trim() : "";
+        try { return value.ValueKind is JsonValueKind.String or JsonValueKind.Number ? value.ToString().Trim() : ""; }
+        // Half of a surrogate pair in one title must not lose the other results.
+        catch (InvalidOperationException) { return ""; }
     }
     static long Int(this JsonElement item, string name, long missing = 0) =>
         long.TryParse(item.Value(name), CultureInfo.InvariantCulture, out var result) ? result : missing;

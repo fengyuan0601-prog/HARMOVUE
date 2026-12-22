@@ -7,7 +7,65 @@ namespace LocalMedia;
 
 // The same validated transport serves the in-memory player and the explicit
 // "下载" action. Only the latter opens a destination file.
-internal sealed class MusicAudio : IDisposable
+internal interface IMusicInput : IDisposable
+{
+    long Length { get; }
+    long Position { get; }
+    string Extension { get; }
+    bool Seek(long position);
+    ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancel);
+}
+
+// Playback only. A dropped connection is reopened at the byte where it broke;
+// the address is resolved again because some sources sign short-lived links.
+// Downloads never use this: they restart so their checksum stays meaningful.
+internal sealed class ResumingMusicInput(Func<CancellationToken, Task<IMusicInput>> open) : IDisposable
+{
+    internal static TimeSpan Patience = TimeSpan.FromSeconds(25);
+    IMusicInput? input;
+    internal bool Opened => input != null;
+    internal async Task<IMusicInput> InputAsync(CancellationToken cancel) => input ??= await open(cancel).ConfigureAwait(false);
+
+    internal static bool Transient(Exception error) => error is IOException or OperationCanceledException
+        or HttpRequestException { StatusCode: not HttpStatusCode.TooManyRequests };
+
+    internal async Task<int> ReadAsync(Memory<byte> buffer, CancellationToken cancel)
+    {
+        var current = await InputAsync(cancel).ConfigureAwait(false);
+        Exception first;
+        try { return await current.ReadAsync(buffer, cancel).ConfigureAwait(false); }
+        catch (Exception error) when (Transient(error) && !cancel.IsCancellationRequested && current.Length > 0) { first = error; }
+
+        long position = current.Position;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        limit.CancelAfter(Patience);
+        for (int wait = 500; ; wait = Math.Min(wait * 2, 4000))
+        {
+            try
+            {
+                await Task.Delay(wait, limit.Token).ConfigureAwait(false);
+                var fresh = await open(limit.Token).ConfigureAwait(false);
+                if (fresh.Length != current.Length || fresh.Extension != current.Extension || !fresh.Seek(position))
+                {
+                    fresh.Dispose();
+                    throw new InvalidDataException("音源文件已变化，请重新播放");
+                }
+                input = fresh;
+                current.Dispose();
+                current = fresh;
+                return await fresh.ReadAsync(buffer, limit.Token).ConfigureAwait(false);
+            }
+            catch (Exception error) when (Transient(error))
+            {
+                cancel.ThrowIfCancellationRequested();
+                if (limit.IsCancellationRequested) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(first);
+            }
+        }
+    }
+    public void Dispose() => input?.Dispose();
+}
+
+internal sealed class MusicAudio : IMusicInput
 {
     readonly OnlineTrack track;
     readonly AudioTarget target;
@@ -20,9 +78,9 @@ internal sealed class MusicAudio : IDisposable
     Stream? input;
     int headLength;
     long cursor;
-    internal long Length { get; private set; } = -1;
-    internal long Position { get; private set; }
-    internal string Extension { get; private set; } = "";
+    public long Length { get; private set; } = -1;
+    public long Position { get; private set; }
+    public string Extension { get; private set; } = "";
     internal double ExpectedDuration => target.Duration;
     internal string Digest => target.Digest;
 
@@ -116,7 +174,7 @@ internal sealed class MusicAudio : IDisposable
         return "";
     }
 
-    internal bool Seek(long position)
+    public bool Seek(long position)
     {
         if (position < 0 || position > MusicHttp.MaxAudio || position > Length && Length >= 0
             || Length < 0 && position != Position) return false;
@@ -138,7 +196,7 @@ internal sealed class MusicAudio : IDisposable
         tail = data;
     }
 
-    internal async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancel)
+    public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
         if (Position == Length || buffer.Length == 0) return 0;

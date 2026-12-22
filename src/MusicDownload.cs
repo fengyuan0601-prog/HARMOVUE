@@ -68,7 +68,11 @@ internal static class MusicDownload
         }
         finally
         {
-            if (created) File.Delete(part);
+            // A virus scanner can still hold the file. That must not replace
+            // the reason the download failed.
+            if (created)
+                try { File.Delete(part); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
     }
 

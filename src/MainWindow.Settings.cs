@@ -73,7 +73,7 @@ public sealed partial class MainWindow
                 var rootStatus = Row(root.Path, root.Paused ? "已暂停" : "正在检查…", actions, 236);
                 if (!root.Paused) RefreshRootAvailability(root.Path, rootStatus);
             }
-            Row("重新扫描", "检查新增、变更和已缺失的视频。", ActionsFor(("开始扫描", () => { _ = ScanAll(); }, 108), ("取消扫描", CancelScans, 108)), 224);
+            Row("重新扫描", "检查新增、变更和已缺失的视频。", ActionsFor(("开始扫描", () => { _ = ScanAll(); }, 108), ("取消扫描", () => CancelScans(), 108)), 224);
             Row("缺失视频", "为已移动的影片恢复收藏和观看进度。", Action("重新关联", RecoverMissingVideo));
             Row("失效记录", "移除文件已确认不存在的记录。离线磁盘上的记录会保留，媒体文件不受影响。", Action("检查并清理", CleanStaleRecords));
             Toggle("在线补封面", "向外部服务发送专辑名、歌手或符合条件的片名。", store.State.ArtworkEnabled, value =>
@@ -223,7 +223,7 @@ public sealed partial class MainWindow
     }
     void ToggleRoot(Root root)
     {
-        CancelScans();
+        CancelScans(resume: true);
         root.Paused = !root.Paused;
         try { store.SaveState(); }
         catch { root.Paused = !root.Paused; throw; }
@@ -242,7 +242,7 @@ public sealed partial class MainWindow
     void RemoveRoot(Root root)
     {
         if (!ConfirmDestructive("移除媒体目录", $"不再扫描和监听“{root.Path}”？\n\n目录中的文件不会被删除，已有记录、收藏和歌单也会保留。", "移除")) return;
-        CancelScans();
+        CancelScans(resume: true);
         store.State.Roots.Remove(root); store.SaveState(); UpdateWatchers(); Render();
     }
 
@@ -266,6 +266,14 @@ public sealed partial class MainWindow
             if (!ConfirmDestructive("清理失效记录",
                 $"将移除 {stale.Count} 条文件已不存在的记录，例如 {sample}。\n\n它们在歌单、收藏和队列中的引用会一并移除，媒体文件本身不受影响。此操作无法撤销，如需保留可先导出备份。",
                 "移除记录")) { status.Text = "已取消清理。"; return; }
+            // The question can stay open for a long time. Remove only what is
+            // still missing now; a reconnected file keeps its record.
+            status.Text = "正在复核失效记录…";
+            var confirmed = (await Task.Run(() => store.FindStaleRecords(coverLifetime.Token), coverLifetime.Token)).ToHashSet();
+            if (shuttingDown || restoringLibrary) return;
+            if (player.Current != null) confirmed.RemoveWhere(m => player.Session.Queue.Contains(m.Id));
+            stale.RemoveAll(m => !confirmed.Contains(m));
+            if (stale.Count == 0) { status.Text = "这些文件已重新找到，没有移除任何记录。"; return; }
             int removed = store.RemoveRecords(stale);
             status.Text = $"已移除 {removed} 条失效记录。" + keptNote;
             Render();
@@ -380,11 +388,11 @@ public sealed partial class MainWindow
             rows.Clear(); inputs.Clear(); int index = 0;
             foreach (var entry in bindings)
             {
-                var input = new ShortcutCapture(Enum.TryParse<Keys>(entry.Value, out var key) ? key : Keys.None) { AccessibleName = entry.Key };
+                var input = new ShortcutCapture(Enum.TryParse<Keys>(entry.Value, out var key) ? key : Keys.None) { AccessibleName = entry.Key, Font = BaseFont };
                 var label = new Label { Text = entry.Key, ForeColor = UiTheme.Ink, TextAlign = ContentAlignment.MiddleLeft, Font = BaseFont };
                 int row = index++; dialog.Body.Controls.Add(label); dialog.Body.Controls.Add(input); inputs.Add(entry.Key, input); rows.Add(label); rows.Add(input);
-                void Arrange() { if (input.IsDisposed) return; int y = (int)(row * 46 * dpiFactor); label.SetBounds(0, y, (int)(185 * dpiFactor), (int)(34 * dpiFactor)); input.SetBounds((int)(200 * dpiFactor), y, Math.Max(80, dialog.Body.Width - (int)(200 * dpiFactor)), (int)(34 * dpiFactor)); }
-                dialog.Body.Resize += (_, _) => Arrange(); Arrange();
+                void Arrange() { if (input.IsDisposed) return; int y = (int)(row * 46 * dpiFactor); y += dialog.Body.AutoScrollPosition.Y; label.SetBounds(0, y, (int)(185 * dpiFactor), (int)(34 * dpiFactor)); input.SetBounds((int)(200 * dpiFactor), y + ((int)(34 * dpiFactor) - input.PreferredHeight) / 2, Math.Max(80, dialog.Body.ClientSize.Width - (int)(200 * dpiFactor)), input.PreferredHeight); }
+                dialog.Body.ClientSizeChanged += (_, _) => Arrange(); Arrange();
             }
         }
         Populate(store.State.Shortcuts);

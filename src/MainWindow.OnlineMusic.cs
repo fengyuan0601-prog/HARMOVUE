@@ -315,10 +315,10 @@ public sealed partial class MainWindow
         if (page != OnlinePage || onlineHost == null || !onlineGrid.Visible || shuttingDown) return;
         string? key = DownloadsOpen ? player.Current?.MusicOrigin?.Key : player.Current?.StreamTrack?.Key ?? player.Current?.MusicOrigin?.Key;
         double duration = key != null && player.Current?.Duration is > 0 and var seconds ? seconds : 0;
-        if (onlineGrid.Playing == key && onlineGrid.Paused == player.Paused && onlineGrid.Buffering == player.Opening
+        if (onlineGrid.Playing == key && onlineGrid.Paused == player.Paused && onlineGrid.Buffering == (player.Opening || player.Buffering)
             && onlineGrid.PlayingDuration == duration) return;
         onlineGrid.PlayingDuration = duration;
-        onlineGrid.Playing = key; onlineGrid.Paused = player.Paused; onlineGrid.Buffering = player.Opening;
+        onlineGrid.Playing = key; onlineGrid.Paused = player.Paused; onlineGrid.Buffering = player.Opening || player.Buffering;
         onlineGrid.Invalidate();
     }
 
@@ -413,7 +413,7 @@ public sealed partial class MainWindow
         if (part == OnlineTrackGrid.Part.Download)
         {
             var job = JobFor(track);
-            if (job?.Local != null) LocateMusic(job.Local.Path, true);
+            if (job?.Local != null && !(track.Download && DownloadMissing(job))) LocateMusic(job.Local.Path, true);
             else if (job?.Active == true && DownloadsOpen) { job.Cancellation!.Cancel(); onlineGrid.Invalidate(); }
             else if (job?.Active == true) SetOnlineTab(OnlineTab.Downloads);
             else if (track.Download) StartMusicDownload(track);
@@ -431,7 +431,8 @@ public sealed partial class MainWindow
         void Add(string label, Action action) => menu.Items.Add(label, null, (_, _) => Try(action));
         var job = JobFor(track);
         if (track.CanPlay || job?.Local != null) Add("播放 / 暂停", () => PlayOnline(track));
-        if (job?.Local != null) Add("打开所在文件夹", () => LocateMusic(job.Local.Path, true));
+        if (job != null && track.Download && DownloadMissing(job)) Add("重新下载", () => StartMusicDownload(track));
+        else if (job?.Local != null) Add("打开所在文件夹", () => LocateMusic(job.Local.Path, true));
         else if (job?.Active == true) Add("取消下载", () => job.Cancellation?.Cancel());
         else if (track.Download) Add("下载到本机", () => StartMusicDownload(track));
         if (track.Download) Add("选择下载目录…", () => ChooseMusicFolder());
@@ -452,6 +453,11 @@ public sealed partial class MainWindow
     });
 
     DownloadJob? JobFor(OnlineTrack track) => downloads.GetValueOrDefault(track.Key);
+
+    // Deleted by the user while its folder is still there; an unplugged drive
+    // keeps the finished state.
+    static bool DownloadMissing(DownloadJob job) => job.Local is { } local
+        && MusicDownload.LocalFolder(Path.GetDirectoryName(local.Path) ?? "") && !File.Exists(local.Path);
 
     void RestoreMusicDownloads()
     {
@@ -475,10 +481,7 @@ public sealed partial class MainWindow
     {
         if (!MusicDownload.LocalFolder(file ? Path.GetDirectoryName(path) ?? "" : path) || file && !File.Exists(path))
             throw new FileNotFoundException("保存位置已移动或暂时离线。");
-        var info = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
-        if (file) info.ArgumentList.Add("/select,");
-        info.ArgumentList.Add(Path.GetFullPath(path));
-        Process.Start(info);
+        OpenInExplorer(path, file);
     }
 
     bool ChooseMusicFolder()
@@ -505,7 +508,7 @@ public sealed partial class MainWindow
 
     void StartMusicDownload(OnlineTrack track)
     {
-        if (shuttingDown || restoringLibrary || !track.Download || JobFor(track) is { Active: true } or { Local: not null }) return;
+        if (shuttingDown || restoringLibrary || !track.Download || JobFor(track) is { } prior && (prior.Active || prior.Local != null && !DownloadMissing(prior))) return;
         if (!MusicDownload.LocalFolder(store.State.MusicDownloadFolder))
             if (!ChooseMusicFolder()) return;
         string folder = store.State.MusicDownloadFolder;

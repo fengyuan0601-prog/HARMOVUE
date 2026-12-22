@@ -192,6 +192,9 @@ internal static class UiThemeTest
             UiTheme.SetLight(true); StartupWindow.RememberTheme(data);
             bool savedLight = StartupWindow.SavedLight(data);
             UiTheme.SetLight(false); StartupWindow.RememberTheme(data);
+            Check(ShortcutCapture.Describe(Keys.Control | Keys.Right) == "Ctrl + →" && ShortcutCapture.Describe(Keys.Space) == "空格"
+                && ShortcutCapture.Describe(Keys.Shift | Keys.D1) == "Shift + 1" && ShortcutCapture.Describe(Keys.F11) == "F11"
+                && ShortcutCapture.Describe(Keys.None) == "未设置", "shortcuts are shown the way they are read");
             Check(savedLight && !StartupWindow.SavedLight(data) && !StartupWindow.SavedLight(Path.Combine(data, "missing")), "startup window follows the saved theme and defaults to dark");
         }
         finally { UiTheme.SetLight(previous); }

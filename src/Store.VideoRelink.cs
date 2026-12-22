@@ -50,15 +50,26 @@ public sealed partial class Store
         return moves;
     }
 
-    internal List<VideoRelink> ApplyMoves(List<VerifiedMove> moves, CancellationToken cancel)
+    // The caller owns the UI thread. Plain moves share one transaction, because
+    // a commit per file froze the window after renaming a large folder. Larger
+    // sets arrive in MoveBatch pieces with the message loop running in between.
+    internal const int MoveBatch = 256;
+    internal List<VideoRelink> ApplyMoves(IReadOnlyList<VerifiedMove> moves, CancellationToken cancel)
     {
+        cancel.ThrowIfCancellationRequested();
         var applied = new List<VideoRelink>();
-        foreach (var (before, after, size, modified, sourceKey) in moves)
+        var pending = new List<(Media Media, Media Original)>();
+        var touched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        lock (gate)
         {
-            lock (gate)
+            foreach (var (before, after, size, modified, sourceKey) in moves)
             {
-                cancel.ThrowIfCancellationRequested();
+                // Finished moves are still returned, so playback can follow them.
+                if (cancel.IsCancellationRequested) break;
                 EnsureIndexes();
+                // The path index only follows a commit. A chain or swap that
+                // meets a path from this batch must see the committed state.
+                if (touched.Contains(before) || touched.Contains(after)) Flush();
                 if (!byPlainPath.TryGetValue(before, out var originals) || originals.Count != 1) continue;
                 var media = items[originals.Min];
                 bool DifferentSource(Media item) => item.SourceKey is { } recorded && recorded != Guid.Empty && recorded != sourceKey;
@@ -71,12 +82,38 @@ public sealed partial class Store
                     var merged = media.Snapshot();
                     MergeDuplicate(merged, duplicate);
                     merged.SourceKey = sourceKey;
+                    Flush();
                     applied.AddRange(CommitEdits([new(media, merged, duplicate)]));
                 }
-                else { MoveVideo(media, after, sourceKey); applied.Add(new(media)); }
+                else
+                {
+                    pending.Add((media, media.Snapshot()));
+                    touched.Add(before); touched.Add(after);
+                    MoveRecord(media, after, sourceKey);
+                }
             }
+            Flush();
         }
         return applied;
+
+        void Flush()
+        {
+            if (pending.Count == 0) return;
+            try { SaveCore(pending.Select(p => p.Media), includeState: false); }
+            catch
+            {
+                foreach (var (media, original) in pending)
+                {
+                    media.Path = original.Path;
+                    media.SourceKey = original.SourceKey;
+                    media.Title = original.Title;
+                    media.VideoFileMissing = original.VideoFileMissing;
+                }
+                throw;
+            }
+            applied.AddRange(pending.Select(p => new VideoRelink(p.Media)));
+            pending.Clear(); touched.Clear();
+        }
     }
 
     internal static List<VerifiedMove> FindScannedMoves(string root, Dictionary<string, Media> known, List<ScanFile> files, CancellationToken cancel)
@@ -105,23 +142,13 @@ public sealed partial class Store
         return VerifyMoves(matches.Values.OfType<MediaRename>().ToArray(), [root], cancel);
     }
 
-    void MoveVideo(Media media, string path, Guid sourceKey)
+    static void MoveRecord(Media media, string path, Guid sourceKey)
     {
-        var original = media.Snapshot();
+        bool named = media.Title.Equals(Path.GetFileNameWithoutExtension(media.Path), StringComparison.OrdinalIgnoreCase);
         media.Path = path;
         media.SourceKey = sourceKey;
         media.VideoFileMissing = false;
-        if (original.Title.Equals(Path.GetFileNameWithoutExtension(original.Path), StringComparison.OrdinalIgnoreCase))
-            media.Title = Path.GetFileNameWithoutExtension(path);
-        try { SaveCore([media], includeState: false); }
-        catch
-        {
-            media.Path = original.Path;
-            media.SourceKey = original.SourceKey;
-            media.Title = original.Title;
-            media.VideoFileMissing = original.VideoFileMissing;
-            throw;
-        }
+        if (named) media.Title = Path.GetFileNameWithoutExtension(path);
     }
 
     // Called after the user explicitly pairs the missing record with a local file.

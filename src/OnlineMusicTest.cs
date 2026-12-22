@@ -124,6 +124,9 @@ internal static class OnlineMusicTest
             stopped.Cancel();
             try { MusicDownload.SaveAsync(parsed[0], isolated, null, stopped.Token).GetAwaiter().GetResult(); Check(false, "Cancellation before IO"); }
             catch (OperationCanceledException) { Check(!Directory.EnumerateFiles(isolated, "*.part").Any(), "Cancellation has no partial files"); }
+            Check(OnlineMusic.Message(new HttpRequestException("", null, HttpStatusCode.BadGateway)).Contains("服务器")
+                && OnlineMusic.Message(new HttpRequestException("")).Contains("网络"), "A failing provider is not reported as a local network problem");
+            StreamInterruptionTest.Run(isolated, Check);
             MusicCatalogTest.Run(Check);
             MusicDockSourceTest.Run(Check);
             if (live || china) Live(isolated, Write, Check, china);

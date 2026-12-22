@@ -26,6 +26,10 @@ public sealed partial class Playback
     int? stagedEndedIndex;
     int consecutiveOpenFailures;
     bool queueAccessStopped;
+    // A stream whose source failed for good still plays out its buffer. The
+    // position is kept so that play continues there instead of from the start.
+    bool streamFailing;
+    double? interruptedAt;
     int? relinkedCurrentIndex;
     // A resume/seek offset is a per-file "start" option that mpv reapplies
     // every time the entry is loaded again (loop, previous, re-selection).
@@ -42,6 +46,7 @@ public sealed partial class Playback
         nativeAliases.Clear(); stagedEndedIndex = null; relinkedCurrentIndex = null; resumeOffsetIndex = null;
         currentSource = null; currentEntry = null; currentPosition = 0; fillCursor = 0;
         consecutiveOpenFailures = 0; queueAccessStopped = false;
+        streamFailing = false; interruptedAt = null; Buffering = false;
         requestedEntry = awaitingOutputEntry = readyOutputEntry = null;
         segmentLoopEntry = manualAbLoopEntry = null;
     }
@@ -143,7 +148,9 @@ public sealed partial class Playback
             PruneAfterForwardBlock(logical);
             ApplyRepeatPolicy(nativeQueue[logical]);
             long target = logicalEntries[logical];
-            bool playing = !loading && currentEntry == target && TryNativeEntry(out long live) && live == target;
+            // After FILE_LOADED only the output is pending, so no second load
+            // event will arrive to clear a new request for the same row.
+            bool playing = (!loading || awaitingOutputEntry == target) && currentEntry == target && TryNativeEntry(out long live) && live == target;
             Engine.Set("playlist-pos", nativeOrder.BinarySearch(logical));
             // Reassigning the active playlist position is a native no-op.
             requestedEntry = playing ? null : target;

@@ -191,7 +191,7 @@ public sealed partial class MainWindow
             string artist = mode == "歌手" ? items.Count + " 首歌曲" : items[0].AlbumArtist.Length > 0 ? items[0].AlbumArtist : items[0].Artist.Length > 0 ? items[0].Artist : "未知歌手";
             entries.Add(new VirtualShelfItem(entry.Key, name, artist, new ShelfAlbum(entry.Key, items), UiTheme.Music));
         }
-        var shelf = AcquireShelf("music-" + mode, $"{key}|{musicShelfPage}|{ShelfSignature(entries)}", false, out bool unchanged);
+        var shelf = AcquireShelf("music-" + mode, $"{key}|{musicShelfPage}|{allGroups.Count}|{ShelfSignature(entries)}", false, out bool unchanged);
         if (unchanged) { ShowShelf(shelf); return; }
         shelf.SetItems(entries);
         shelf.CoverLoader = (item, cancel) => LoadShelfCover(shelf, item, ((ShelfAlbum)item.Tag!).Items[0], cancel);
