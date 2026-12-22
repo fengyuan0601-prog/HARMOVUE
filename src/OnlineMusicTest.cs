@@ -126,7 +126,9 @@ internal static class OnlineMusicTest
             catch (OperationCanceledException) { Check(!Directory.EnumerateFiles(isolated, "*.part").Any(), "Cancellation has no partial files"); }
             Check(OnlineMusic.Message(new HttpRequestException("", null, HttpStatusCode.BadGateway)).Contains("服务器")
                 && OnlineMusic.Message(new HttpRequestException("")).Contains("网络"), "A failing provider is not reported as a local network problem");
-            StreamInterruptionTest.Run(isolated, Check);
+            // A source-only build has no playback core. With one, this must run.
+            if (File.Exists(Path.Combine(AppContext.BaseDirectory, "libmpv-2.dll"))) StreamInterruptionTest.Run(isolated, Check);
+            else Write("SKIP Interrupted streams need libmpv-2.dll beside the application");
             MusicCatalogTest.Run(Check);
             MusicDockSourceTest.Run(Check);
             if (live || china) Live(isolated, Write, Check, china);
