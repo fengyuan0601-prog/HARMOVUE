@@ -5,6 +5,8 @@
 
 # HARMOVUE
 
+[官方产品页 / Official website](https://ideorin.com/software/harmovue/) · [使用教程：看完半段视频，下次从哪里接着看](https://ideorin.com/help/harmovue/)
+
 Windows 音乐与视频播放器。管理本地曲库、歌单和视频进度，也可以在「在线」搜索音乐、试听并按来源许可下载。音乐和视频各自保留播放队列。
 
 A Windows music and video player built with C#, WinForms and libmpv. Manage local media with separate music and video queues. Search online, listen and download tracks when the source permits.
